@@ -12,6 +12,7 @@ on a permanently failed Heretto job.
 """
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -21,8 +22,10 @@ from datetime import datetime, timezone
 import httpx
 from sqlalchemy.orm import Session
 
+from clients.heretto_ccms import HerettoCcmsClient
 from hop_core.core.security import decrypt_credentials
 from models import DeliveryTarget, JobHistory, PendingDelivery, Schedule
+from services.bundle_filename import render_bundle_filename, strip_extension, timestamp_values
 from services.heretto_connection import HerettoConnection, NoHerettoConnection, get_heretto_connection
 from settings import get_settings
 
@@ -83,6 +86,42 @@ def _make_delivery_client(target: DeliveryTarget):
     raise ValueError(f"Unknown delivery target type: {target.type!r}")
 
 
+async def _delivery_filename(
+    row: PendingDelivery, job: JobHistory, schedule: Schedule, target: DeliveryTarget, conn: HerettoConnection,
+) -> str:
+    """The name the bundle is delivered under.
+
+    Uses the target's ``filename_template`` when it has one; otherwise the original
+    ``<document>_<timestamp>.zip``. Raises ValueError for a template that cannot be
+    rendered, and lets Heretto lookup errors through so the caller can retry.
+    """
+    template = (decrypt_credentials(target.config_encrypted).get("filename_template") or "").strip()
+    if not template:
+        return _safe_filename(row.document_name or row.publish_id)
+
+    entry = next(
+        (e for e in json.loads(job.publish_jobs or "[]") if e.get("publishId") == row.publish_id), {}
+    )
+    scenario_id = str(entry.get("scenarioId") or "")
+    scenario_names = json.loads(job.request_payload or "{}").get("scenarioNames", {})
+    values = {
+        "document": strip_extension(row.document_name or row.publish_id),
+        "schedule": schedule.name,
+        "scenario": scenario_names.get(scenario_id, scenario_id),
+        "locale": entry.get("locale") or "source",
+        "job_id": str(job.id)[:8],
+        **timestamp_values(datetime.now(timezone.utc)),
+    }
+    if "{ditaval}" in template:
+        ccms = HerettoCcmsClient(conn)
+        names = []
+        for file_id in entry.get("ditavalIds", []):
+            info = await ccms.get_document_info(file_id)
+            names.append(strip_extension(info.get("title") or file_id))
+        values["ditaval"] = "_".join(names)
+    return render_bundle_filename(template, values)
+
+
 async def _process_row(row: PendingDelivery, db: Session, max_attempts: int) -> None:
     """Handle one PendingDelivery row in a single poller tick."""
     job: JobHistory = row.job_history
@@ -118,6 +157,22 @@ async def _process_row(row: PendingDelivery, db: Session, max_attempts: int) -> 
         logger.warning("PendingDelivery %s waiting: %s", row.id, exc)
         return
 
+    # Settle the delivered name before downloading anything: a template that cannot be
+    # rendered will never work, while a failed DITAVAL lookup is worth retrying.
+    try:
+        filename = await _delivery_filename(row, job, schedule, target, conn)
+    except ValueError as exc:
+        row.status = "failed"
+        row.error = f"Bundle filename: {exc}"
+        db.commit()
+        logger.error("PendingDelivery %s failed (publish=%s): %s", row.id, row.publish_id, row.error)
+        return
+    except Exception as exc:
+        row.error = f"Could not work out the bundle filename: {str(exc) or type(exc).__name__}"
+        db.commit()
+        logger.warning("PendingDelivery %s waiting: %s", row.id, row.error)
+        return
+
     # Create a temp file to stream the bundle into before delivery.
     tmp_fd, tmp_path = tempfile.mkstemp(suffix=".zip")
     os.close(tmp_fd)
@@ -131,7 +186,6 @@ async def _process_row(row: PendingDelivery, db: Session, max_attempts: int) -> 
         db.commit()
 
         client = _make_delivery_client(target)
-        filename = _safe_filename(row.document_name or row.publish_id)
         await client.deliver(filename, tmp_path)
 
         row.status = "completed"

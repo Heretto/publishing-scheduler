@@ -131,7 +131,10 @@ class TestDownloadBundle:
 class TestProcessRow:
     @pytest.fixture(autouse=True)
     def _connection(self, heretto_conn):
-        with patch("services.delivery_poller.get_heretto_connection", return_value=heretto_conn):
+        # The fake targets have no real encrypted config; an empty one means no
+        # filename template, i.e. the original "<document>_<timestamp>.zip" naming.
+        with patch("services.delivery_poller.get_heretto_connection", return_value=heretto_conn), \
+             patch("services.delivery_poller.decrypt_credentials", return_value={}):
             yield
 
     async def test_no_target_marks_failed(self, mock_settings):

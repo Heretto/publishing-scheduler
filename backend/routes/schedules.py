@@ -15,6 +15,7 @@ from hop_core.db import get_db
 from limiter import limiter
 from models import DeliveryTarget, Schedule
 from services import scheduler as sched
+from services.bundle_filename import validate_template
 from services.heretto_connection import NoHerettoConnection, get_heretto_connection
 from services.status_exclusions import excluded_documents
 from utils import parse_ids
@@ -375,7 +376,13 @@ class SFTPTargetBody(BaseModel):
     password: str = Field(..., min_length=1, max_length=1024)
     remote_path: str = Field("/", max_length=1024)
     host_key: str = Field(..., min_length=1, max_length=4096)
+    filename_template: str = Field("", max_length=255)
     enabled: bool = True
+
+    @field_validator("filename_template")
+    @classmethod
+    def _check_template(cls, value: str) -> str:
+        return validate_template(value)
 
 
 class S3TargetBody(BaseModel):
@@ -385,7 +392,13 @@ class S3TargetBody(BaseModel):
     region: str = Field(..., min_length=1, max_length=64)
     access_key_id: str = Field(..., min_length=1, max_length=255)
     secret_access_key: str = Field(..., min_length=1, max_length=1024)
+    filename_template: str = Field("", max_length=255)
     enabled: bool = True
+
+    @field_validator("filename_template")
+    @classmethod
+    def _check_template(cls, value: str) -> str:
+        return validate_template(value)
 
 
 DeliveryTargetBody = Annotated[

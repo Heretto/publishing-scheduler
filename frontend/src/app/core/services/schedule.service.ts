@@ -9,6 +9,7 @@ export interface SFTPConfig {
   password: string;
   remote_path: string;
   host_key: string;
+  filename_template?: string;
 }
 
 export interface S3Config {
@@ -17,6 +18,7 @@ export interface S3Config {
   region: string;
   access_key_id: string;
   secret_access_key: string;
+  filename_template?: string;
 }
 
 export interface DeliveryTarget {
@@ -45,6 +47,8 @@ export interface UpsertDeliveryTargetInput {
   region?: string;
   access_key_id?: string;
   secret_access_key?: string;
+  // Both: how the delivered ZIP is named (empty = default naming)
+  filename_template?: string;
 }
 
 export interface Schedule {

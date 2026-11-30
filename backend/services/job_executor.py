@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from clients.heretto import HerettoClient
 from clients.heretto_ccms import HerettoCcmsClient
 from models import JobHistory, Schedule
+from services.bundle_filename import ditaval_ids_from_params
 from services.heretto_connection import NoHerettoConnection, get_heretto_connection
 from services.status_exclusions import excluded_documents
 from settings import get_settings
@@ -268,6 +269,7 @@ class JobExecutorService:
                     for r in results:
                         r["_scenario"] = scenario_id
                         r["_locale"] = locale or "source"
+                        r["_ditaval_ids"] = ditaval_ids_from_params(params)
                     all_results.extend(results)
                     logger.info("Published %s", label)
                 except Exception as exc:
@@ -288,6 +290,10 @@ class JobExecutorService:
                     "fileId": r["fileId"],
                     "publishId": r["id"],
                     "documentName": document_name_map.get(r["fileId"], r["fileId"]),
+                    # What a delivery filename template needs to know about this publish.
+                    "scenarioId": r.get("_scenario"),
+                    "locale": r.get("_locale"),
+                    "ditavalIds": r.get("_ditaval_ids", []),
                     "state": "SUBMITTED",
                     "result": None,
                     "message": "",

@@ -11,6 +11,7 @@ import { MatButtonModule } from '@angular/material/button';
 import { MatCheckboxModule } from '@angular/material/checkbox';
 import { MatIconModule } from '@angular/material/icon';
 import { MatDialog, MatDialogModule } from '@angular/material/dialog';
+import { BUNDLE_FILENAME_TOKENS, collisionWarning, previewBundleFilename, templateError } from './bundle-filename';
 import { ScheduleService, Schedule, DeliveryTarget, SFTPConfig, S3Config } from '../../core/services/schedule.service';
 import { HerettoService, Deployment, Scenario, CcmsBranch, ScenarioParameter, CcmsLocale, CcmsRelease } from '../../core/services/heretto.service';
 import { NotificationService } from '../../core/services/notification.service';
@@ -20,6 +21,11 @@ import {
   HerettoFile, HerettoFolder, HopHerettoFileFieldComponent, HopHerettoService, openHerettoFileBrowser,
   openHerettoFolderBrowser,
 } from '@heretto/hop-ui';
+
+function validFilenameTemplate(control: AbstractControl) {
+  const error = templateError(control.value ?? '');
+  return error ? { filenameTemplate: error } : null;
+}
 
 function requireNonEmpty(control: AbstractControl) {
   return Array.isArray(control.value) && control.value.length > 0 ? null : { required: true };
@@ -417,6 +423,27 @@ function requireNonEmpty(control: AbstractControl) {
                   <mat-hint>Files placed at prefix/filename.zip inside the bucket</mat-hint>
                 </mat-form-field>
               }
+
+              <!-- Bundle filename (SFTP and S3) -->
+              <mat-form-field appearance="outline" class="full-width">
+                <mat-label>Bundle filename (optional)</mat-label>
+                <input matInput formControlName="filename_template" [placeholder]="filenamePlaceholder" autocomplete="off">
+                <mat-hint>Fixed text plus tokens. Leave blank for the default: map name and timestamp.</mat-hint>
+                @if (form.get('delivery.filename_template')?.errors?.['filenameTemplate']; as msg) {
+                  <mat-error>{{ msg }}</mat-error>
+                }
+              </mat-form-field>
+              <div class="token-chips" aria-label="Filename tokens">
+                @for (t of filenameTokens; track t.name) {
+                  <button type="button" class="token-chip" [title]="t.description" (click)="insertFilenameToken(t.name)">{{ '{' + t.name + '}' }}</button>
+                }
+              </div>
+              @if (filenamePreview) {
+                <div class="filename-preview"><span class="filename-preview-label">Example</span> {{ filenamePreview }}</div>
+              }
+              @if (filenameWarning) {
+                <div class="filename-warning"><mat-icon aria-hidden="true">warning_amber</mat-icon>{{ filenameWarning }}</div>
+              }
             </div>
           }
         </div>
@@ -679,6 +706,23 @@ function requireNonEmpty(control: AbstractControl) {
 
     /* ── Delivery section ────────────────────────────────────── */
     .delivery-config { margin-bottom: 8px; }
+    .token-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: -4px 0 10px; }
+    .token-chip {
+      font-family: monospace; font-size: 12px; padding: 3px 9px; cursor: pointer;
+      border: 1px solid #dee2ec; border-radius: 12px; background: #f6f7fa; color: #1d1f2b;
+    }
+    .token-chip:hover { background: #e9edf5; border-color: #b9c2d6; }
+    .filename-preview { font-size: 12.5px; color: #3d4460; margin-bottom: 8px; }
+    .filename-preview-label {
+      font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.4px;
+      color: #5e6e82; margin-right: 6px;
+    }
+    .filename-warning {
+      display: flex; align-items: flex-start; gap: 6px; font-size: 12.5px; color: #a65200;
+      background: rgba(255,153,0,0.08); border: 1px solid rgba(255,153,0,0.3);
+      border-radius: 4px; padding: 6px 10px; margin-bottom: 8px;
+    }
+    .filename-warning mat-icon { font-size: 16px; width: 16px; height: 16px; flex-shrink: 0; margin-top: 1px; }
     .delivery-row-two {
       display: flex;
       gap: 8px;
@@ -747,6 +791,18 @@ export class ScheduleFormComponent implements OnInit {
   scheduleName = '';
   submitting = false;
   deliveryTargetExists = false;
+
+  readonly filenameTokens = BUNDLE_FILENAME_TOKENS;
+  readonly filenamePlaceholder = 'AcmeDocs_{document}';
+  private get filenameTemplate(): string { return this.form.get('delivery.filename_template')?.value ?? ''; }
+  get filenamePreview(): string { return previewBundleFilename(this.filenameTemplate); }
+  get filenameWarning(): string | null { return collisionWarning(this.filenameTemplate); }
+
+  insertFilenameToken(name: string): void {
+    const control = this.form.get('delivery.filename_template')!;
+    control.setValue(`${control.value ?? ''}{${name}}`);
+    control.markAsDirty();
+  }
   hostKeyHelpOpen = false;
   deployments: Deployment[] = [];
   scenarios: Scenario[] = [];
@@ -843,6 +899,7 @@ export class ScheduleFormComponent implements OnInit {
         s3_access_key_id: [''],
         s3_secret_access_key: [''],
         s3_prefix: [''],
+        filename_template: ['', validFilenameTemplate],
       }),
     });
   }
@@ -906,7 +963,10 @@ export class ScheduleFormComponent implements OnInit {
           next: (target: DeliveryTarget) => {
             this.deliveryTargetExists = true;
             const dg = this.form.get('delivery')!;
-            dg.patchValue({ enabled: target.enabled, type: target.type });
+            dg.patchValue({
+              enabled: target.enabled, type: target.type,
+              filename_template: (target.config as { filename_template?: string }).filename_template ?? '',
+            });
             if (target.type === 'sftp') {
               const c = target.config as SFTPConfig;
               dg.patchValue({
@@ -1358,6 +1418,7 @@ export class ScheduleFormComponent implements OnInit {
           password: dv.sftp_password,
           remote_path: dv.sftp_remote_path || '/',
           host_key: dv.sftp_host_key,
+          filename_template: (dv.filename_template ?? '').trim(),
           enabled: true,
         }
       : {
@@ -1367,6 +1428,7 @@ export class ScheduleFormComponent implements OnInit {
           access_key_id: dv.s3_access_key_id,
           secret_access_key: dv.s3_secret_access_key,
           prefix: dv.s3_prefix || '',
+          filename_template: (dv.filename_template ?? '').trim(),
           enabled: true,
         };
 
