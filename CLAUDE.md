@@ -73,7 +73,11 @@ accepts them. `PublishStatusPoller` (every `PUBLISH_STATUS_POLL_INTERVAL_SECONDS
 calls `GET /files/{fileId}/publishes/{publishId}` per publish and stores each one's state in
 `job.publish_jobs` (no schema change — it is a JSON column). When all are `DONE`, `finalize_job()`
 marks the job `completed` (all `SUCCESS`) or `failed`, updates the schedule, and creates delivery
-rows. A job still waiting after `JOB_TIMEOUT_SECONDS` is failed. Anything that should depend on the
+rows. Heretto works through publishes a few at a time, so queue time is not treated as failure:
+a publish still queued after `PUBLISH_QUEUE_TIMEOUT_SECONDS`, or still processing
+`PUBLISH_RUN_TIMEOUT_SECONDS` after it started (`processingSince` on its `publish_jobs` entry),
+fails the job. Queued publishes are only re-read every `PUBLISH_QUEUED_POLL_INTERVAL_SECONDS`
+(tracked in memory); running ones every tick. `JOB_TIMEOUT_SECONDS` now only bounds submission. Anything that should depend on the
 *real* outcome (failure counts, deliveries) belongs in `finalize_job()`, not in the executor.
 
 **Circuit breaker**: `SCHEDULER_MAX_CONSECUTIVE_FAILURES` (default 5) consecutive job

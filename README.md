@@ -145,8 +145,11 @@ COOKIE_SECURE=true
 ```bash
 SCHEDULER_MAX_CONSECUTIVE_FAILURES=5
 JOB_RETENTION_DAYS=90
-JOB_TIMEOUT_SECONDS=1800                  # also the longest a job waits for Heretto to finish before it is marked failed
-PUBLISH_STATUS_POLL_INTERVAL_SECONDS=15   # how often running jobs are checked against Heretto
+JOB_TIMEOUT_SECONDS=1800                  # longest a schedule run may spend submitting its publishes to Heretto
+PUBLISH_STATUS_POLL_INTERVAL_SECONDS=15   # how often publishes that are running in Heretto are checked
+PUBLISH_QUEUED_POLL_INTERVAL_SECONDS=60   # how often publishes still waiting in Heretto's queue are checked
+PUBLISH_QUEUE_TIMEOUT_SECONDS=86400       # a publish queued longer than this fails the job (24h backstop)
+PUBLISH_RUN_TIMEOUT_SECONDS=7200          # a publish still processing this long after it started fails the job (2h)
 
 RETRY_MAX_ATTEMPTS=3
 RETRY_INITIAL_DELAY_MS=1000
@@ -508,7 +511,7 @@ The publish was accepted and then failed in Heretto. Open the job: its error car
 
 **A job stays Running**
 
-It is waiting on Heretto. It is checked every `PUBLISH_STATUS_POLL_INTERVAL_SECONDS` and marked failed after `JOB_TIMEOUT_SECONDS`. If it never moves, confirm the Heretto connection still works under Credentials.
+It is waiting on Heretto, which works through publishes a few at a time, so a busy day means a queue. A running publish is checked every `PUBLISH_STATUS_POLL_INTERVAL_SECONDS` and a queued one every `PUBLISH_QUEUED_POLL_INTERVAL_SECONDS`. Time spent queued does not count against the processing limit: the job is failed only if a publish has been queued longer than `PUBLISH_QUEUE_TIMEOUT_SECONDS` or processing longer than `PUBLISH_RUN_TIMEOUT_SECONDS`. If it never moves, confirm the Heretto connection still works under Credentials.
 
 **CORS errors in the browser**
 

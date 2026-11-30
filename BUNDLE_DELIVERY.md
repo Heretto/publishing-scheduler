@@ -5,7 +5,7 @@ Delivers publish bundle ZIPs from completed Heretto publishing jobs to a custome
 ## How it works
 
 1. A schedule runs and triggers one or more Heretto publish jobs. The job stays **Running** while Heretto works.
-2. A background publish status poller (15-second interval by default) checks each publish in Heretto. Once every publish is done, the job becomes **Completed** if all of them succeeded or **Failed** if any failed. Only on success does the scheduler store a `pending_delivery` record per publish, pointing to the Heretto file ID and publish ID. A publish that fails in Heretto never creates a delivery.
+2. A background publish status poller checks each publish in Heretto: one that is running every 15 seconds, one still waiting in Heretto's queue only every 60 seconds by default. Time spent queued never counts as failure. Once every publish is done, the job becomes **Completed** if all of them succeeded or **Failed** if any failed. Only on success does the scheduler store a `pending_delivery` record per publish, pointing to the Heretto file ID and publish ID. A publish that fails in Heretto never creates a delivery.
 3. A background delivery poller (60-second interval by default) calls the Heretto bundle endpoint for each pending record. When Heretto signals the bundle is ready (HTTP 200), the scheduler streams the ZIP to a local temp file and uploads it to the configured target.
 4. Each bundle is named from the target's [bundle filename template](#bundle-filename-optional), or `{document-name}_{UTC-timestamp}.zip` when no template is set, and delivered independently. Multiple maps in one schedule produce multiple files.
 
@@ -157,7 +157,9 @@ Every Heretto bundle starts with the same wrapper folders, `ot-output/<output fo
 
 ```env
 PUBLISH_STATUS_POLL_INTERVAL_SECONDS=15   # How often running jobs are checked against Heretto
-JOB_TIMEOUT_SECONDS=1800            # A job still waiting on Heretto after this long is marked failed
+PUBLISH_QUEUED_POLL_INTERVAL_SECONDS=60   # How often publishes still queued in Heretto are checked
+PUBLISH_QUEUE_TIMEOUT_SECONDS=86400       # A publish queued this long fails the job (backstop)
+PUBLISH_RUN_TIMEOUT_SECONDS=7200          # A publish processing this long after starting fails the job
 DELIVERY_POLL_INTERVAL_SECONDS=60   # How often the poller checks for pending deliveries
 DELIVERY_MAX_POLL_ATTEMPTS=60       # Max attempts before marking a delivery failed (~1 hour at 60s intervals)
 ```

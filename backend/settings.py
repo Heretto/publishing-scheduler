@@ -40,6 +40,14 @@ class AppSettings(HopCoreSettings):
 
     # Publish status poller — watches Heretto until each publish is DONE
     publish_status_poll_interval_seconds: int = 15
+    # How often a publish that is still queued in Heretto is re-checked. Heretto works through
+    # its queue a few publishes at a time, so a long queue changes slowly.
+    publish_queued_poll_interval_seconds: int = 60
+    # A publish queued longer than this is failed (a backstop, not an expected wait)...
+    publish_queue_timeout_seconds: int = 86400   # 24 hours
+    # ...and one still processing this long after Heretto started it is failed. Time spent
+    # waiting in the queue does not count towards this.
+    publish_run_timeout_seconds: int = 7200      # 2 hours
 
     # Bundle delivery poller
     delivery_poll_interval_seconds: int = 60
