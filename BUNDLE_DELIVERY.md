@@ -1,15 +1,13 @@
 # Bundle Delivery
 
-> Feature branch: `feature/bundle-delivery`
-
 Delivers publish bundle ZIPs from completed Heretto publishing jobs to a customer-configured SFTP server or Amazon S3 bucket — one bundle per DITA map, sent automatically after each successful schedule run.
 
 ## How it works
 
-1. A schedule runs and triggers one or more Heretto publish jobs.
-2. When each job completes, the scheduler stores a `pending_delivery` record pointing to the Heretto file ID and publish ID.
-3. A background poller (60-second interval by default) calls the Heretto bundle endpoint for each pending record. When Heretto signals the bundle is ready (HTTP 200), the scheduler streams the ZIP to a local temp file and uploads it to the configured target.
-4. Each bundle is named `{document-name}_{UTC-timestamp}.zip` and delivered independently. Multiple maps in one schedule produce multiple files.
+1. A schedule runs and triggers one or more Heretto publish jobs. The job stays **Running** while Heretto works.
+2. A background publish status poller (15-second interval by default) checks each publish in Heretto. Once every publish is done, the job becomes **Completed** if all of them succeeded or **Failed** if any failed. Only on success does the scheduler store a `pending_delivery` record per publish, pointing to the Heretto file ID and publish ID. A publish that fails in Heretto never creates a delivery.
+3. A background delivery poller (60-second interval by default) calls the Heretto bundle endpoint for each pending record. When Heretto signals the bundle is ready (HTTP 200), the scheduler streams the ZIP to a local temp file and uploads it to the configured target.
+4. Each bundle is named from the target's [bundle filename template](#bundle-filename-optional), or `{document-name}_{UTC-timestamp}.zip` when no template is set, and delivered independently. Multiple maps in one schedule produce multiple files.
 
 The poller retries up to 60 times (~1 hour window) before marking a delivery permanently failed, accommodating long PDF generation or large DITA OT jobs.
 
@@ -34,12 +32,13 @@ Delivery is **optional and per-schedule**. To enable it:
 | Password | Yes | Stored encrypted; shown masked (***) after saving |
 | Remote Path | No | Directory on the server; defaults to `/` |
 | Host Key | Yes | The server's SSH public key — see below |
+| Bundle filename | No | How delivered ZIPs are named — see [Bundle filename](#bundle-filename-optional) |
 
 #### Obtaining the host key
 
 The host key field is required for all internet-facing connections. It prevents man-in-the-middle attacks by verifying the server's identity before transmitting credentials and content.
 
-**Step 1 — run ssh-keyscan from a terminal:**
+**Step 1 — run ssh-keyscan from a terminal** (use your server's actual port with `-p`; non-standard ports such as 2222 are supported):
 
 ```bash
 ssh-keyscan -p 22 sftp.example.com
@@ -95,6 +94,29 @@ You can paste the whole line (including the hostname prefix) or just the `keytyp
 
 Using an IAM user scoped to `s3:PutObject` on a single bucket is recommended over broader credentials.
 
+### Bundle filename (optional)
+
+Both target types have a **Bundle filename** field. Leave it blank for the default `{document-name}_{UTC-timestamp}.zip`, or enter a template: fixed text plus `{tokens}` that are filled in for each publish. The `.zip` extension is added if you leave it off.
+
+| Token | Value |
+|---|---|
+| `{document}` | Map name, without the file extension |
+| `{ditaval}` | DITAVAL file name, without the extension (several DITAVALs are joined with `_`) |
+| `{schedule}` | Schedule name |
+| `{scenario}` | Publishing scenario name |
+| `{locale}` | Locale, or `source` |
+| `{date}` | UTC date, `YYYYMMDD` |
+| `{timestamp}` | UTC date and time, `YYYYMMDDThhmmssZ` |
+| `{job_id}` | First 8 characters of the job id |
+
+For example, `AcmeDocs_{document}` delivers a map called `UserGuide.ditamap` as `AcmeDocs_UserGuide.zip`. The form shows an example name as you type, and the token chips insert tokens for you.
+
+- **Keep `{document}` in the template when a schedule has several maps.** It is the only token that differs between the maps of one run, so without it every map is delivered under the same name and each overwrites the previous one. The form warns about this.
+- **Leaving out `{timestamp}` means each run overwrites the previous run's bundle.** That is what you want when the receiving system always picks up one fixed name; add `{timestamp}` or `{date}` to keep every delivery.
+- Characters other than letters, digits, `_`, `-` and `.` are replaced with `_`, and path separators, `..` and a leading `.` are removed, so a template can never write outside the remote path. Names are capped at 200 characters.
+- An unknown token such as `{docment}` is rejected when you save. A template that renders to an empty name fails the delivery with a clear error.
+- If the template uses `{ditaval}`, the DITAVAL's file name is looked up in Heretto at delivery time; if that lookup fails, the delivery is retried on the next poll.
+
 ---
 
 ## Security
@@ -117,6 +139,8 @@ Using an IAM user scoped to `s3:PutObject` on a single bucket is recommended ove
 ### Settings
 
 ```env
+PUBLISH_STATUS_POLL_INTERVAL_SECONDS=15   # How often running jobs are checked against Heretto
+JOB_TIMEOUT_SECONDS=1800            # A job still waiting on Heretto after this long is marked failed
 DELIVERY_POLL_INTERVAL_SECONDS=60   # How often the poller checks for pending deliveries
 DELIVERY_MAX_POLL_ATTEMPTS=60       # Max attempts before marking a delivery failed (~1 hour at 60s intervals)
 ```
@@ -143,14 +167,19 @@ Uncheck **Deliver publish bundles after each job completes** and save. This remo
 
 ```
 Schedule run
-    └── JobExecutorService.execute()
-            └── _create_pending_deliveries()   ← creates PendingDelivery rows
+    └── JobExecutorService.execute()      ← submits publishes; job stays "running"
+                        │
+                        ▼ (every 15s)
+            PublishStatusPoller.tick()        ← GET /files/{id}/publishes/{id} per publish
+                    └── finalize_job()        ← job → completed / failed
+                            └── _create_pending_deliveries()   ← only on success
                         │
                         ▼
             pending_deliveries table
                         │
                         ▼ (every 60s)
             DeliveryPollerService._tick()
+                    ├── _delivery_filename()   ← applies the filename template
                     ├── _download_bundle()     ← GET /files/{id}/publishes/{id}/assets-all
                     │       200 → stream ZIP to temp file
                     │       4xx → not yet ready, retry next tick
@@ -189,4 +218,6 @@ Three additions to the existing schema (migration `003_add_bundle_delivery`):
 | delivered_at | DateTime | Set on success |
 | error | TEXT | Last error message if failed |
 
-**`job_history.publish_jobs`** — new TEXT column, JSON array of `{fileId, publishId, documentName}` written by the executor to bridge executor → poller.
+**`job_history.publish_jobs`** — TEXT column, JSON array with one entry per publish, written by the executor and kept up to date by the publish status poller. Each entry holds `{fileId, publishId, documentName}`, what a filename template needs (`scenarioId`, `locale`, `ditavalIds`), and Heretto's latest state: `state` (`SUBMITTED` until first polled, then `ADDED`, `QUEUED`, `IN_PROGRESS`, `WAITING` or `DONE`), `result` (`SUCCESS` or `FAIL`, once `DONE`) and `message`. No migration was needed, because this lives in the existing column.
+
+The bundle filename template is stored as `filename_template` inside the encrypted `delivery_targets.config_encrypted` blob.

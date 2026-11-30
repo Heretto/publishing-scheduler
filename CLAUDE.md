@@ -33,9 +33,11 @@ A cron-based publishing scheduler for Heretto CCMS. The domain model:
 | StatusValueExclusion (blocked Heretto statuses) | this app, `models.StatusValueExclusion` | set under Settings › Status Value Exclusions |
 
 Backend entry points:
-- `backend/services/job_executor.py` — runs all scenario × locale combos for a schedule, handles retries, checks status exclusions
+- `backend/services/job_executor.py` — submits all scenario × locale combos for a schedule, handles retries, checks status exclusions. A job stays `running` after submit; `finalize_job()` here sets the final state
+- `backend/services/publish_status_poller.py` — background task that polls Heretto for each running job's publishes and finalizes the job when they are all done
 - `backend/services/scheduler.py` — APScheduler wrapper; loads schedules at startup
 - `backend/services/delivery_poller.py` — background task polling Heretto Deploy for bundle delivery
+- `backend/services/bundle_filename.py` — filename templates (`{document}`, `{ditaval}`, …) for delivered bundles
 - `backend/services/status_cache.py` — in-memory document status cache (populated at startup, refreshed hourly)
 - `backend/services/status_exclusions.py` — decides which maps are blocked from publishing based on their Heretto status
 
@@ -65,9 +67,17 @@ whose status appears in the organization's excluded set.
 (JSON array on `Schedule`) are resolved to their contained map IDs each time a job fires —
 so maps added to the folder after the schedule was created are automatically picked up.
 
+**Job lifecycle**: the executor only *submits* publishes, so a job stays `running` after Heretto
+accepts them. `PublishStatusPoller` (every `PUBLISH_STATUS_POLL_INTERVAL_SECONDS`, default 15)
+calls `GET /files/{fileId}/publishes/{publishId}` per publish and stores each one's state in
+`job.publish_jobs` (no schema change — it is a JSON column). When all are `DONE`, `finalize_job()`
+marks the job `completed` (all `SUCCESS`) or `failed`, updates the schedule, and creates delivery
+rows. A job still waiting after `JOB_TIMEOUT_SECONDS` is failed. Anything that should depend on the
+*real* outcome (failure counts, deliveries) belongs in `finalize_job()`, not in the executor.
+
 **Circuit breaker**: `SCHEDULER_MAX_CONSECUTIVE_FAILURES` (default 5) consecutive job
-failures auto-disable a schedule (`enabled = False`). Re-enabling it in the UI resets the
-counter.
+failures — counted when a job reaches its final state, so publishes that fail in Heretto count —
+auto-disable a schedule (`enabled = False`). Re-enabling it in the UI resets the counter.
 
 **APScheduler** (`services/scheduler.py`) runs in-process. Each schedule's cron expression
 fires `_run_scheduled_job(schedule_id)` in `main.py`. Manual triggers call the same executor.
@@ -75,7 +85,10 @@ There is no distributed lock — run a single replica only.
 
 **Delivery poller** (`services/delivery_poller.py`) polls Heretto Deploy every
 `DELIVERY_POLL_INTERVAL_SECONDS` for bundle delivery jobs, up to
-`DELIVERY_MAX_POLL_ATTEMPTS` before giving up.
+`DELIVERY_MAX_POLL_ATTEMPTS` before giving up. Deliveries are only created after a successful
+publish. The delivered name comes from the target's optional `filename_template`
+(`services/bundle_filename.py`), stored in the encrypted target config; blank keeps the original
+`<document>_<timestamp>.zip` naming.
 
 **Angular 22 bundle budget is 2 MB**, not Angular's default 1 MB — the hop-ui flat bundle
 (eager `hopAuthInterceptor` import) exceeds 1 MB, and `ng build` fails at the default. Do

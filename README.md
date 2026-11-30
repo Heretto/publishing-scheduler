@@ -88,12 +88,13 @@ To run only the backend: `bash backend/scripts/start.sh`.
 - **Release publishing** — pin a specific named release (snapshot) of a map instead of always using the latest version
 - **Multiple scenarios** — assign multiple publishing scenarios to a single schedule; each runs as an independent job
 - **Multiple output formats** — choose multiple output types (PDF, HTML5, XHTML, etc.) per scenario
-- **Bundle delivery** — deliver published bundles to an SFTP server or S3 bucket automatically after each run
+- **Bundle delivery** — deliver published bundles to an SFTP server or S3 bucket automatically after each successful publish, with an optional filename template so each map gets its own name (see [BUNDLE_DELIVERY.md](BUNDLE_DELIVERY.md))
 - **Authentication & SSO** — username/password plus optional Google and Microsoft (Entra ID) sign-in
 - **Multi-tenancy** — organizations, members, invitations, and per-org data isolation
 - **Automatic retry** — exponential backoff for transient failures (network, timeouts, 5xx errors)
-- **Circuit breaker** — auto-disables a schedule after consecutive failures to prevent resource waste
-- **Job history** — full audit trail with per-publish-result detail including scenario, locale, document ID, and Heretto job ID
+- **Circuit breaker** — auto-disables a schedule after consecutive failures (including publishes that fail in Heretto) to prevent resource waste
+- **Real publish status** — a job stays **Running** until Heretto has actually finished every publish, then shows **Completed** or **Failed** with Heretto's own message; the job views refresh on their own while a job runs
+- **Job history** — full audit trail with per-publish-result detail including scenario, locale, document ID, Heretto job ID, and each publish's state in Heretto
 - **Manual triggers** — run a schedule immediately for testing without waiting for the next cron fire
 - **Status exclusions** — block maps with specific Heretto statuses from being chosen or published
 
@@ -144,7 +145,8 @@ COOKIE_SECURE=true
 ```bash
 SCHEDULER_MAX_CONSECUTIVE_FAILURES=5
 JOB_RETENTION_DAYS=90
-JOB_TIMEOUT_SECONDS=1800
+JOB_TIMEOUT_SECONDS=1800                  # also the longest a job waits for Heretto to finish before it is marked failed
+PUBLISH_STATUS_POLL_INTERVAL_SECONDS=15   # how often running jobs are checked against Heretto
 
 RETRY_MAX_ATTEMPTS=3
 RETRY_INITIAL_DELAY_MS=1000
@@ -311,7 +313,8 @@ The backend logs structured JSON to stdout. Set `APP_DEBUG=true` for verbose out
 │  └───────────────────────────────────────────────────┘  │
 │  ┌───────────────────────────────────────────────────┐  │
 │  │ SQLAlchemy + Alembic → SQLite                     │  │
-│  │ Delivery poller (SFTP/S3) │ Status cache          │  │
+│  │ Publish status poller │ Delivery poller (SFTP/S3) │  │
+│  │ Status cache                                      │  │
 │  └───────────────────────────────────────────────────┘  │
 └────────────────────┬────────────────────────────────────┘
                      │ HTTPS
@@ -330,7 +333,7 @@ The backend logs structured JSON to stdout. Set `APP_DEBUG=true` for verbose out
 
 **`schedules`** — cron expression, scenario/deployment/document IDs, folder IDs, document releases, locales, enabled state, circuit breaker counter.
 
-**`job_history`** — status, trigger type, start/end times, Heretto job ID, request/response payloads, error.
+**`job_history`** — status (`running` until Heretto finishes, then `completed`, `failed` or `skipped`), trigger type, start/end times, Heretto job ID, request/response payloads, per-publish Heretto state (`publish_jobs`), error.
 
 **`delivery_targets`** — SFTP or S3 delivery config per schedule.
 
@@ -351,7 +354,8 @@ publishing-scheduler/
 │   ├── settings.py
 │   ├── models.py
 │   ├── routes/              # schedules, jobs, heretto, dashboard, settings
-│   ├── services/            # scheduler, job_executor, delivery_poller, status_cache
+│   ├── services/            # scheduler, job_executor, publish_status_poller, delivery_poller,
+│   │                        # bundle_filename, status_cache
 │   ├── clients/             # heretto, heretto_ccms
 │   ├── migrations/versions/
 │   ├── scripts/             # setup.sh, start.sh, seed.py
@@ -496,7 +500,15 @@ Required settings are missing. Run `bash backend/scripts/setup.sh` locally, or c
 
 **Schedule auto-disabled**
 
-The circuit breaker tripped after `SCHEDULER_MAX_CONSECUTIVE_FAILURES` consecutive failures. Fix the underlying cause in the Jobs view, then re-enable the schedule.
+The circuit breaker tripped after `SCHEDULER_MAX_CONSECUTIVE_FAILURES` consecutive failures, counting publishes that failed in Heretto. Fix the underlying cause in the Jobs view, then re-enable the schedule.
+
+**A job shows Failed but Heretto accepted the request**
+
+The publish was accepted and then failed in Heretto. Open the job: its error carries Heretto's message for each failed map. A job is only marked Completed once Heretto reports every publish `SUCCESS`.
+
+**A job stays Running**
+
+It is waiting on Heretto. It is checked every `PUBLISH_STATUS_POLL_INTERVAL_SECONDS` and marked failed after `JOB_TIMEOUT_SECONDS`. If it never moves, confirm the Heretto connection still works under Credentials.
 
 **CORS errors in the browser**
 
