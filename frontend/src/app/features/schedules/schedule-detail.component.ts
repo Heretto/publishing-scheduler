@@ -795,8 +795,8 @@ import { extractDitavalIds } from './schedule-ditavals';
       text-transform: capitalize;
     }
     .trigger-badge mat-icon { font-size: 13px; width: 13px; height: 13px; }
-    .trigger-manual { background: #eef6ff; color: #1a5fa0; }
-    .trigger-scheduled { background: #f3f0ff; color: #5a34a0; }
+    .trigger-manual { background: #fff3e0; color: #e65100; }
+    .trigger-scheduled { background: #eef6ff; color: #1a5fa0; }
     .in-progress-badge {
       display: inline-flex;
       align-items: center;

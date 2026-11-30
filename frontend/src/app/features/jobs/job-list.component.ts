@@ -165,7 +165,7 @@ const REFRESH_MS = 10_000;
       text-transform: capitalize;
     }
     .trigger-manual { background: #fff3e0; color: #e65100; }
-    .trigger-schedule { background: #e8f5e9; color: #2e7d32; }
+    .trigger-schedule { background: #eef6ff; color: #1a5fa0; }
     .trigger-icon { font-size: 12px; width: 12px; height: 12px; }
 
     .details-btn { font-size: 12px; }
