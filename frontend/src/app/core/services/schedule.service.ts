@@ -10,6 +10,7 @@ export interface SFTPConfig {
   remote_path: string;
   host_key: string;
   filename_template?: string;
+  named_folder?: boolean;
 }
 
 export interface S3Config {
@@ -19,6 +20,7 @@ export interface S3Config {
   access_key_id: string;
   secret_access_key: string;
   filename_template?: string;
+  named_folder?: boolean;
 }
 
 export interface DeliveryTarget {
@@ -49,6 +51,8 @@ export interface UpsertDeliveryTargetInput {
   secret_access_key?: string;
   // Both: how the delivered ZIP is named (empty = default naming)
   filename_template?: string;
+  // Both: put the files in a folder named after the bundle instead of ot-output/<format>/
+  named_folder?: boolean;
 }
 
 export interface Schedule {

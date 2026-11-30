@@ -38,6 +38,7 @@ Backend entry points:
 - `backend/services/scheduler.py` — APScheduler wrapper; loads schedules at startup
 - `backend/services/delivery_poller.py` — background task polling Heretto Deploy for bundle delivery
 - `backend/services/bundle_filename.py` — filename templates (`{document}`, `{ditaval}`, …) for delivered bundles
+- `backend/services/bundle_repack.py` — optionally rewrites a bundle so its files sit in one folder named after the ZIP (Heretto's `ot-output/<format>/` wrappers removed)
 - `backend/services/status_cache.py` — in-memory document status cache (populated at startup, refreshed hourly)
 - `backend/services/status_exclusions.py` — decides which maps are blocked from publishing based on their Heretto status
 
@@ -88,7 +89,9 @@ There is no distributed lock — run a single replica only.
 `DELIVERY_MAX_POLL_ATTEMPTS` before giving up. Deliveries are only created after a successful
 publish. The delivered name comes from the target's optional `filename_template`
 (`services/bundle_filename.py`), stored in the encrypted target config; blank keeps the original
-`<document>_<timestamp>.zip` naming.
+`<document>_<timestamp>.zip` naming. The target's optional `named_folder` flag repacks each bundle
+(`services/bundle_repack.py`) so the files sit directly in a folder named after the delivered ZIP;
+it is off by default and delivery is otherwise byte-for-byte what Heretto produced.
 
 **Angular 22 bundle budget is 2 MB**, not Angular's default 1 MB — the hop-ui flat bundle
 (eager `hopAuthInterceptor` import) exceeds 1 MB, and `ng build` fails at the default. Do

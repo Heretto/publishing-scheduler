@@ -26,6 +26,7 @@ from clients.heretto_ccms import HerettoCcmsClient
 from hop_core.core.security import decrypt_credentials
 from models import DeliveryTarget, JobHistory, PendingDelivery, Schedule
 from services.bundle_filename import render_bundle_filename, strip_extension, timestamp_values
+from services.bundle_repack import repack_bundle
 from services.heretto_connection import HerettoConnection, NoHerettoConnection, get_heretto_connection
 from settings import get_settings
 
@@ -122,6 +123,11 @@ async def _delivery_filename(
     return render_bundle_filename(template, values)
 
 
+def _wants_named_folder(target: DeliveryTarget) -> bool:
+    """Whether the target asks for files to be placed in a folder named after the bundle."""
+    return bool(decrypt_credentials(target.config_encrypted).get("named_folder"))
+
+
 async def _process_row(row: PendingDelivery, db: Session, max_attempts: int) -> None:
     """Handle one PendingDelivery row in a single poller tick."""
     job: JobHistory = row.job_history
@@ -176,6 +182,7 @@ async def _process_row(row: PendingDelivery, db: Session, max_attempts: int) -> 
     # Create a temp file to stream the bundle into before delivery.
     tmp_fd, tmp_path = tempfile.mkstemp(suffix=".zip")
     os.close(tmp_fd)
+    repacked_paths: list[str] = []
     try:
         ready = await _download_bundle(conn, row.file_id, row.publish_id, tmp_path)
         if not ready:
@@ -186,7 +193,13 @@ async def _process_row(row: PendingDelivery, db: Session, max_attempts: int) -> 
         db.commit()
 
         client = _make_delivery_client(target)
-        await client.deliver(filename, tmp_path)
+        upload_path = tmp_path
+        if _wants_named_folder(target):
+            repacked_path = tmp_path + ".repacked"
+            repacked_paths.append(repacked_path)
+            await asyncio.to_thread(repack_bundle, tmp_path, repacked_path, re.sub(r"\.zip$", "", filename))
+            upload_path = repacked_path
+        await client.deliver(filename, upload_path)
 
         row.status = "completed"
         row.delivered_at = datetime.now(timezone.utc)
@@ -205,10 +218,11 @@ async def _process_row(row: PendingDelivery, db: Session, max_attempts: int) -> 
             row.id, row.publish_id, exc,
         )
     finally:
-        try:
-            os.unlink(tmp_path)
-        except OSError:
-            pass
+        for path in (tmp_path, *repacked_paths):
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
 
 
 class DeliveryPollerService:

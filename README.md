@@ -88,7 +88,7 @@ To run only the backend: `bash backend/scripts/start.sh`.
 - **Release publishing** — pin a specific named release (snapshot) of a map instead of always using the latest version
 - **Multiple scenarios** — assign multiple publishing scenarios to a single schedule; each runs as an independent job
 - **Multiple output formats** — choose multiple output types (PDF, HTML5, XHTML, etc.) per scenario
-- **Bundle delivery** — deliver published bundles to an SFTP server or S3 bucket automatically after each successful publish, with an optional filename template so each map gets its own name (see [BUNDLE_DELIVERY.md](BUNDLE_DELIVERY.md))
+- **Bundle delivery** — deliver published bundles to an SFTP server or S3 bucket automatically after each successful publish, with an optional filename template so each map gets its own name, and an option to put each bundle's files in a folder named after it (see [BUNDLE_DELIVERY.md](BUNDLE_DELIVERY.md))
 - **Authentication & SSO** — username/password plus optional Google and Microsoft (Entra ID) sign-in
 - **Multi-tenancy** — organizations, members, invitations, and per-org data isolation
 - **Automatic retry** — exponential backoff for transient failures (network, timeouts, 5xx errors)
@@ -355,7 +355,7 @@ publishing-scheduler/
 │   ├── models.py
 │   ├── routes/              # schedules, jobs, heretto, dashboard, settings
 │   ├── services/            # scheduler, job_executor, publish_status_poller, delivery_poller,
-│   │                        # bundle_filename, status_cache
+│   │                        # bundle_filename, bundle_repack, status_cache
 │   ├── clients/             # heretto, heretto_ccms
 │   ├── migrations/versions/
 │   ├── scripts/             # setup.sh, start.sh, seed.py

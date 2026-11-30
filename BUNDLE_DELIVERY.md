@@ -117,6 +117,23 @@ For example, `AcmeDocs_{document}` delivers a map called `UserGuide.ditamap` as 
 - An unknown token such as `{docment}` is rejected when you save. A template that renders to an empty name fails the delivery with a clear error.
 - If the template uses `{ditaval}`, the DITAVAL's file name is looked up in Heretto at delivery time; if that lookup fails, the delivery is retried on the next poll.
 
+### Folder inside the ZIP (optional)
+
+Both target types also have **Put the files in a folder named after the bundle**. It is off by default, which delivers Heretto's bundle exactly as produced.
+
+Every Heretto bundle starts with the same wrapper folders, `ot-output/<output format>/…`. Extracting several bundles into one place therefore makes `ot-output`, `ot-output 2`, `ot-output 3`, and so on. With this option on, the scheduler repacks each bundle before uploading: the wrapper folders are removed and the files go directly inside a folder named after the ZIP.
+
+| | |
+|---|---|
+| Heretto's bundle | `ot-output/scorm/imsmanifest.xml` |
+| Delivered as `AcmeDocs_UserGuide.zip` | `AcmeDocs_UserGuide/imsmanifest.xml` |
+
+- The folder name is the delivered file name without `.zip`, so it follows the [bundle filename template](#bundle-filename-optional).
+- Only the wrapper folders common to every file in the bundle are removed, and at most two levels (`ot-output` and the output format). A bundle with several output formats keeps each format's folder (`AcmeDocs_UserGuide/scorm/…`, `AcmeDocs_UserGuide/pdf/…`) so files cannot collide. Folders below that level are kept as they are.
+- File contents are copied unchanged. Entries are written as plain files, and an entry whose path could escape the folder (`..`, an absolute path) fails the delivery instead of being delivered.
+- A bundle with no files fails the delivery with a clear error.
+- Repacking reads the downloaded bundle and writes a second copy before uploading, so it needs temporary disk space for both and adds a little time per bundle. This is negligible for typical bundles and noticeable for very large ones.
+
 ---
 
 ## Security
@@ -184,6 +201,7 @@ Schedule run
                     │       200 → stream ZIP to temp file
                     │       4xx → not yet ready, retry next tick
                     │       5xx → raise (row stays pending)
+                    ├── repack_bundle()        ← optional: files into a folder named after the ZIP
                     └── client.deliver()
                             ├── SFTPDeliveryClient  (paramiko, RejectPolicy + host key)
                             └── S3DeliveryClient    (boto3, HTTPS)
@@ -220,4 +238,4 @@ Three additions to the existing schema (migration `003_add_bundle_delivery`):
 
 **`job_history.publish_jobs`** — TEXT column, JSON array with one entry per publish, written by the executor and kept up to date by the publish status poller. Each entry holds `{fileId, publishId, documentName}`, what a filename template needs (`scenarioId`, `locale`, `ditavalIds`), and Heretto's latest state: `state` (`SUBMITTED` until first polled, then `ADDED`, `QUEUED`, `IN_PROGRESS`, `WAITING` or `DONE`), `result` (`SUCCESS` or `FAIL`, once `DONE`) and `message`. No migration was needed, because this lives in the existing column.
 
-The bundle filename template is stored as `filename_template` inside the encrypted `delivery_targets.config_encrypted` blob.
+The bundle filename template and the folder option are stored as `filename_template` and `named_folder` inside the encrypted `delivery_targets.config_encrypted` blob.

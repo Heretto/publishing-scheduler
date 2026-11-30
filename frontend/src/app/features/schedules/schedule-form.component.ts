@@ -444,6 +444,14 @@ function requireNonEmpty(control: AbstractControl) {
               @if (filenameWarning) {
                 <div class="filename-warning"><mat-icon aria-hidden="true">warning_amber</mat-icon>{{ filenameWarning }}</div>
               }
+              <mat-checkbox formControlName="named_folder" class="named-folder-option">
+                Put the files in a folder named after the bundle
+              </mat-checkbox>
+              <div class="named-folder-hint">
+                Heretto bundles all start with the same <code>ot-output</code> folder, so extracting several into
+                one place makes <em>ot-output 2</em>, <em>ot-output 3</em>… With this on, each ZIP holds one folder
+                named after it instead, with the files directly inside, so they extract side by side.
+              </div>
             </div>
           }
         </div>
@@ -712,6 +720,8 @@ function requireNonEmpty(control: AbstractControl) {
       border: 1px solid #dee2ec; border-radius: 12px; background: #f6f7fa; color: #1d1f2b;
     }
     .token-chip:hover { background: #e9edf5; border-color: #b9c2d6; }
+    .named-folder-option { display: block; margin: 4px 0 2px; }
+    .named-folder-hint { font-size: 12.5px; color: #5e6e82; margin: 0 0 10px 34px; max-width: 640px; }
     .filename-preview { font-size: 12.5px; color: #3d4460; margin-bottom: 8px; }
     .filename-preview-label {
       font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.4px;
@@ -900,6 +910,7 @@ export class ScheduleFormComponent implements OnInit {
         s3_secret_access_key: [''],
         s3_prefix: [''],
         filename_template: ['', validFilenameTemplate],
+        named_folder: [false],
       }),
     });
   }
@@ -966,6 +977,7 @@ export class ScheduleFormComponent implements OnInit {
             dg.patchValue({
               enabled: target.enabled, type: target.type,
               filename_template: (target.config as { filename_template?: string }).filename_template ?? '',
+              named_folder: (target.config as { named_folder?: boolean }).named_folder ?? false,
             });
             if (target.type === 'sftp') {
               const c = target.config as SFTPConfig;
@@ -1419,6 +1431,7 @@ export class ScheduleFormComponent implements OnInit {
           remote_path: dv.sftp_remote_path || '/',
           host_key: dv.sftp_host_key,
           filename_template: (dv.filename_template ?? '').trim(),
+          named_folder: !!dv.named_folder,
           enabled: true,
         }
       : {
@@ -1429,6 +1442,7 @@ export class ScheduleFormComponent implements OnInit {
           secret_access_key: dv.s3_secret_access_key,
           prefix: dv.s3_prefix || '',
           filename_template: (dv.filename_template ?? '').trim(),
+          named_folder: !!dv.named_folder,
           enabled: true,
         };
 

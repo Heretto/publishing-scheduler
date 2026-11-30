@@ -171,6 +171,7 @@ class TestProcessRowWithTemplate:
         with patch("services.delivery_poller.get_heretto_connection", return_value=heretto_conn), \
              patch("services.delivery_poller._delivery_filename", AsyncMock(return_value="WI_Map.zip")), \
              patch("services.delivery_poller._download_bundle", AsyncMock(return_value=True)), \
+             patch("services.delivery_poller.decrypt_credentials", return_value={}), \
              patch("services.delivery_poller._make_delivery_client", return_value=client):
             await _process_row(row, MagicMock(), 60)
         assert row.status == "completed"

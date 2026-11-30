@@ -377,6 +377,7 @@ class SFTPTargetBody(BaseModel):
     remote_path: str = Field("/", max_length=1024)
     host_key: str = Field(..., min_length=1, max_length=4096)
     filename_template: str = Field("", max_length=255)
+    named_folder: bool = False
     enabled: bool = True
 
     @field_validator("filename_template")
@@ -393,6 +394,7 @@ class S3TargetBody(BaseModel):
     access_key_id: str = Field(..., min_length=1, max_length=255)
     secret_access_key: str = Field(..., min_length=1, max_length=1024)
     filename_template: str = Field("", max_length=255)
+    named_folder: bool = False
     enabled: bool = True
 
     @field_validator("filename_template")
