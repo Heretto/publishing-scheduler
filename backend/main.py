@@ -2,7 +2,6 @@
 
 import asyncio
 import logging
-import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
@@ -14,7 +13,11 @@ from hop_core.db import get_session_factory
 from hop_core.credentials.builtin import register_builtin_types
 from sqlalchemy.orm import Session
 
+from clients.http import close_shared_clients
+from db_tuning import apply_sqlite_pragmas
+from http_safety import request_id_for, safe_validation_errors
 from limiter import setup_limiter
+from security_checks import check_settings
 
 # Import models so they register on hop-core's Base before init_db() runs
 import models  # noqa: F401
@@ -32,55 +35,46 @@ from services import scheduler as sched
 from services import status_cache
 from services.delivery_poller import DeliveryPollerService
 from services.publish_status_poller import PublishStatusPoller
-from services.job_executor import JobExecutorService
+from services.job_executor import recover_interrupted_jobs, run_scheduled_job
+from services.retention import prune_old_jobs
 from settings import get_settings
 
 logger = logging.getLogger(__name__)
 
-_executor: JobExecutorService | None = None
+# References to the background tasks, so they are not garbage collected while running.
+_tasks: set[asyncio.Task] = set()
 
 
-def _get_executor() -> JobExecutorService:
-    global _executor
-    if _executor is None:
-        _executor = JobExecutorService()
-    return _executor
+def _spawn(coro) -> asyncio.Task:
+    task = asyncio.get_running_loop().create_task(coro)
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
+    return task
 
 
-async def _run_scheduled_job(schedule_id: str):
-    """Entry point called by APScheduler for each fired cron trigger."""
-    SessionLocal = get_session_factory()
-    db: Session = SessionLocal()
+async def _forever(name: str, interval_seconds: float, work, first_delay: float = 0.0):
+    """Run *work* every *interval_seconds*, for as long as the application lives.
+
+    A failure is logged and the loop carries on. Without that, one transient error ended the
+    task for good, with nothing to show for it, and the cache stopped refreshing.
+    """
+    if first_delay:
+        await asyncio.sleep(first_delay)
+    while True:
+        try:
+            await work()
+        except Exception:
+            logger.exception("Background task %s failed; will retry in %ds", name, interval_seconds)
+        await asyncio.sleep(interval_seconds)
+
+
+async def _prune_old_jobs_once():
+    """Prune job history past the retention window (and the deliveries tied to it)."""
+    db: Session = get_session_factory()()
     try:
-        await _get_executor().execute(schedule_id, db, trigger_type="scheduled")
+        prune_old_jobs(db, get_settings().job_retention_days)
     finally:
         db.close()
-
-
-async def _prune_old_jobs():
-    """Background task — prunes job_history rows older than retention window."""
-    from models import JobHistory
-    from sqlalchemy import func
-
-    s = get_settings()
-    while True:
-        await asyncio.sleep(24 * 60 * 60)  # once per day
-        SessionLocal = get_session_factory()
-        db: Session = SessionLocal()
-        try:
-            cutoff = datetime.now(timezone.utc).replace(
-                hour=0, minute=0, second=0, microsecond=0
-            )
-            from datetime import timedelta
-            cutoff -= timedelta(days=s.job_retention_days)
-            deleted = db.query(JobHistory).filter(JobHistory.started_at < cutoff).delete()
-            db.commit()
-            if deleted:
-                logger.info("Pruned %d old job history rows", deleted)
-        except Exception as exc:
-            logger.error("Failed to prune old jobs: %s", exc)
-        finally:
-            db.close()
 
 
 async def _load_status_cache():
@@ -92,6 +86,9 @@ async def _load_status_cache():
     db = get_session_factory()()
     try:
         connections = all_heretto_connections(db)
+    except Exception:
+        logger.exception("Could not list Heretto connections to load the status cache")
+        return
     finally:
         db.close()
     for conn in connections:
@@ -109,21 +106,19 @@ async def _load_status_cache():
             logger.error("Status cache for connection %s could not be populated after 3 attempts", conn.id)
 
 
-async def _refresh_status_cache():
-    """Background task — refreshes every connection's status cache once per hour."""
+async def _refresh_status_cache_once():
+    """Refresh every connection's status cache; one failing connection does not stop the others."""
     from services.heretto_connection import all_heretto_connections
-    while True:
-        await asyncio.sleep(60 * 60)  # once per hour
-        db = get_session_factory()()
+    db = get_session_factory()()
+    try:
+        connections = all_heretto_connections(db)
+    finally:
+        db.close()
+    for conn in connections:
         try:
-            connections = all_heretto_connections(db)
-        finally:
-            db.close()
-        for conn in connections:
-            try:
-                await status_cache.load(conn)
-            except Exception as exc:
-                logger.warning("Failed to refresh status cache for connection %s: %s", conn.id, exc)
+            await status_cache.load(conn)
+        except Exception as exc:
+            logger.warning("Failed to refresh status cache for connection %s: %s", conn.id, exc)
 
 
 def _load_schedules():
@@ -133,7 +128,7 @@ def _load_schedules():
     db: Session = SessionLocal()
     try:
         schedules = db.query(Schedule).filter(Schedule.enabled.is_(True)).all()
-        count = sched.load_all(schedules, _run_scheduled_job)
+        count = sched.load_all(schedules, run_scheduled_job)
         logger.info("Scheduler loaded %d active schedule(s)", count)
     finally:
         db.close()
@@ -186,7 +181,7 @@ async def _security_headers(request: Request, call_next):
 
 @app.middleware("http")
 async def _request_id(request: Request, call_next):
-    request_id = request.headers.get("X-Request-ID") or str(uuid.uuid4())
+    request_id = request_id_for(request.headers.get("X-Request-ID"))
     response = await call_next(request)
     response.headers["X-Request-ID"] = request_id
     return response
@@ -194,8 +189,20 @@ async def _request_id(request: Request, call_next):
 
 @app.exception_handler(RequestValidationError)
 async def _log_validation_error(request: Request, exc: RequestValidationError):
-    logger.debug("422 on %s %s: %s", request.method, request.url.path, exc.errors())
-    return JSONResponse(status_code=422, content={"detail": exc.errors()})
+    errors = safe_validation_errors(exc)
+    logger.debug("422 on %s %s: %s", request.method, request.url.path, errors)
+    return JSONResponse(status_code=422, content={"detail": errors})
+
+
+def _hide_api_docs(application: FastAPI) -> None:
+    """Remove the interactive docs and the OpenAPI schema, which describe every endpoint."""
+    hidden = {"/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"}
+    application.router.routes[:] = [r for r in application.router.routes if getattr(r, "path", None) not in hidden]
+    application.openapi_url = None
+
+
+if str(getattr(get_settings(), "app_env", "")).lower() == "production" and not get_settings().enable_api_docs:
+    _hide_api_docs(app)
 
 
 def _run_migrations():
@@ -206,6 +213,18 @@ def _run_migrations():
     cfg = Config(os.path.join(os.path.dirname(__file__), "alembic.ini"))
     command.upgrade(cfg, "head")
     logger.info("Database migrations up to date")
+
+
+def _recover_jobs():
+    """Fail jobs a previous run of the app was in the middle of submitting."""
+    db: Session = get_session_factory()()
+    try:
+        recover_interrupted_jobs(db)
+    except Exception:
+        logger.exception("Could not check for interrupted jobs")
+        db.rollback()
+    finally:
+        db.close()
 
 
 def _auto_seed():
@@ -298,19 +317,34 @@ _hop_lifespan = app.router.lifespan_context
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
+    s = get_settings()
+    errors, warnings = check_settings(s)
+    for warning in warnings:
+        logger.warning("Security check: %s", warning)
+    if errors:
+        for error in errors:
+            logger.critical("Security check failed: %s", error)
+        raise RuntimeError("Refusing to start with insecure settings: " + "; ".join(errors))
+
     async with _hop_lifespan(app):
         _run_migrations()
+        # After migrations: tuning the connections earlier would have changed how they run.
+        if s.sqlite_wal is not None:
+            from hop_core.db import get_engine
+            apply_sqlite_pragmas(get_engine(), wal=s.sqlite_wal, busy_timeout_ms=s.sqlite_busy_timeout_ms)
         _auto_seed()
+        _recover_jobs()
         sched.start()
         _load_schedules()
-        asyncio.create_task(_prune_old_jobs())
-        asyncio.create_task(_load_status_cache())
-        asyncio.create_task(_refresh_status_cache())
-        asyncio.create_task(PublishStatusPoller().run(get_session_factory()))
-        asyncio.create_task(DeliveryPollerService().run(get_session_factory()))
+        _spawn(_forever("prune-job-history", 24 * 60 * 60, _prune_old_jobs_once))
+        _spawn(_load_status_cache())
+        _spawn(_forever("refresh-status-cache", 60 * 60, _refresh_status_cache_once, first_delay=60 * 60))
+        _spawn(PublishStatusPoller().run(get_session_factory()))
+        _spawn(DeliveryPollerService().run(get_session_factory()))
         logger.info("Publishing Scheduler started")
         yield
         sched.shutdown(wait=True)
+        await close_shared_clients()
         logger.info("Publishing Scheduler shut down")
 
 
@@ -318,7 +352,7 @@ app.router.lifespan_context = _lifespan
 
 
 @app.get("/api/health")
-async def health():
+def health():
     from hop_core.db import get_engine
     from sqlalchemy import text
     db_ok = False

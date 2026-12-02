@@ -202,7 +202,7 @@ class TestProcessRowWithTemplate:
 
 class TestTargetBodies:
     SFTP = dict(type="sftp", host="h", username="u", password="p", host_key="ssh-ed25519 AAAA")
-    S3 = dict(type="s3", bucket="b", region="r", access_key_id="a", secret_access_key="s")
+    S3 = dict(type="s3", bucket="my-bucket", region="us-east-1", access_key_id="a", secret_access_key="s")
 
     @pytest.mark.parametrize("fields", [SFTP, S3])
     def test_valid_template_accepted_and_defaults_to_empty(self, fields):

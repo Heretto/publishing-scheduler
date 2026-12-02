@@ -9,6 +9,7 @@ import { MatTableModule } from '@angular/material/table';
 import { MatProgressSpinnerModule } from '@angular/material/progress-spinner';
 import { MatTooltipModule } from '@angular/material/tooltip';
 import { MatDialog, MatDialogModule, MAT_DIALOG_DATA } from '@angular/material/dialog';
+import { PermissionsService } from '../../core/services/permissions.service';
 import { ScheduleService, Schedule } from '../../core/services/schedule.service';
 import { JobService, Job } from '../../core/services/job.service';
 import { DashboardService, DailyVolume, DashboardSummary, LocaleStat } from '../../core/services/dashboard.service';
@@ -63,11 +64,13 @@ class MapsDialogComponent {
       </div>
       <div class="banner-row">
         <h1 class="banner-title">Dashboard</h1>
-        <div class="banner-actions">
-          <a mat-flat-button routerLink="/schedules/new" class="banner-btn">
-            <mat-icon>add</mat-icon> New Schedule
-          </a>
-        </div>
+        @if (permissions.canEdit()) {
+          <div class="banner-actions">
+            <a mat-flat-button routerLink="/schedules/new" class="banner-btn">
+              <mat-icon>add</mat-icon> New Schedule
+            </a>
+          </div>
+        }
       </div>
     </div>
     
@@ -237,18 +240,20 @@ class MapsDialogComponent {
             <ng-container matColumnDef="scheduleActions">
               <th mat-header-cell *matHeaderCellDef style="width: 6%"></th>
               <td mat-cell *matCellDef="let s">
-                <button mat-icon-button
-                  [disabled]="!!triggeringId"
-                  (click)="triggerNow(s)"
-                  matTooltip="Run Now"
-                  aria-label="Run now">
-                  @if (triggeringId === s.id) {
-                    <mat-spinner diameter="20"></mat-spinner>
-                  }
-                  @if (triggeringId !== s.id) {
-                    <mat-icon>play_arrow</mat-icon>
-                  }
-                </button>
+                @if (permissions.canEdit()) {
+                  <button mat-icon-button
+                    [disabled]="!!triggeringId"
+                    (click)="triggerNow(s)"
+                    matTooltip="Run Now"
+                    aria-label="Run now">
+                    @if (triggeringId === s.id) {
+                      <mat-spinner diameter="20"></mat-spinner>
+                    }
+                    @if (triggeringId !== s.id) {
+                      <mat-icon>play_arrow</mat-icon>
+                    }
+                  </button>
+                }
               </td>
             </ng-container>
             <tr mat-header-row *matHeaderRowDef="scheduleColumns"></tr>
@@ -259,7 +264,7 @@ class MapsDialogComponent {
             @if (schedules.length > 0) {
               <p>No active schedules. <a routerLink="/schedules">View all schedules</a></p>
             } @else {
-              <p>No schedules yet. <a routerLink="/schedules/new">Create one</a></p>
+              <p>No schedules yet.@if (permissions.canEdit()) { <a routerLink="/schedules/new">Create one</a>}</p>
             }
           </div>
         }
@@ -615,6 +620,7 @@ class MapsDialogComponent {
 })
 export class DashboardComponent implements OnInit {
   private destroyRef = inject(DestroyRef);
+  permissions = inject(PermissionsService);
   private dialog = inject(MatDialog);
 
   schedules: Schedule[] = [];

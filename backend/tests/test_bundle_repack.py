@@ -180,7 +180,7 @@ class TestDeliveryWithNamedFolder:
 class TestNamedFolderOnTargetBodies:
     def test_defaults_to_off_and_accepts_on(self):
         from routes.schedules import S3TargetBody, SFTPTargetBody
-        s3 = dict(type="s3", bucket="b", region="r", access_key_id="a", secret_access_key="s")
+        s3 = dict(type="s3", bucket="my-bucket", region="us-east-1", access_key_id="a", secret_access_key="s")
         sftp = dict(type="sftp", host="h", username="u", password="p", host_key="ssh-ed25519 AAAA")
         assert SFTPTargetBody(**sftp).named_folder is False
         assert SFTPTargetBody(**sftp, named_folder=True).named_folder is True

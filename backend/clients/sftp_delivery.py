@@ -4,8 +4,11 @@ import asyncio
 import base64
 import binascii
 import logging
+import threading
 
 import paramiko
+
+from settings import get_settings
 
 logger = logging.getLogger(__name__)
 
@@ -75,12 +78,51 @@ class SFTPDeliveryClient:
         self._host_key: paramiko.PKey = _parse_host_key(host_key_str)
 
     async def deliver(self, filename: str, local_path: str) -> None:
-        await asyncio.wait_for(
-            asyncio.to_thread(self._upload, filename, local_path),
-            timeout=300,
-        )
+        # The upload runs in a thread, and a thread cannot be cancelled from outside. Setting
+        # this flag makes the upload stop at its next progress callback, so a timed-out
+        # delivery does not carry on uploading in the background.
+        cancel = threading.Event()
+        try:
+            await asyncio.wait_for(
+                asyncio.to_thread(self._upload, filename, local_path, cancel),
+                timeout=get_settings().delivery_upload_timeout_seconds,
+            )
+        except BaseException:
+            cancel.set()
+            raise
 
-    def _upload(self, filename: str, local_path: str) -> None:
+    @staticmethod
+    def _put_atomically(sftp, local_path: str, remote: str, cancel: threading.Event | None) -> None:
+        """Upload to ``<remote>.part`` and rename into place once it is complete.
+
+        Written straight to its final name, a bundle is visible to whatever picks up files
+        on the server while it is still being uploaded, and a failed upload leaves a
+        truncated file behind under the real name.
+        """
+        def _progress(_sent: int, _total: int) -> None:
+            if cancel is not None and cancel.is_set():
+                raise TimeoutError("SFTP upload cancelled")
+
+        temp = f"{remote}.part"
+        try:
+            sftp.put(local_path, temp, callback=_progress)
+            try:
+                sftp.posix_rename(temp, remote)   # atomic, and replaces an existing file
+            except (OSError, paramiko.SFTPError):
+                # The server lacks the OpenSSH extension: fall back to remove and rename.
+                try:
+                    sftp.remove(remote)
+                except OSError:
+                    pass
+                sftp.rename(temp, remote)
+        except BaseException:
+            try:
+                sftp.remove(temp)
+            except Exception:
+                pass
+            raise
+
+    def _upload(self, filename: str, local_path: str, cancel: threading.Event | None = None) -> None:
         ssh = paramiko.SSHClient()
         ssh.set_missing_host_key_policy(paramiko.RejectPolicy())
         # paramiko looks a server's key up as the bare hostname on port 22 but as
@@ -106,7 +148,7 @@ class SFTPDeliveryClient:
             try:
                 sftp.get_channel().settimeout(300)
                 remote = f"{self._remote_path}/{filename}"
-                sftp.put(local_path, remote)
+                self._put_atomically(sftp, local_path, remote, cancel)
                 logger.info(
                     "SFTP: uploaded %s → %s:%s%s",
                     local_path, self._host, self._port, remote,

@@ -10,6 +10,7 @@ import {
   HopAdminComponent,
 } from '@heretto/hop-ui';
 import { authGuard } from './core/guards/auth.guard';
+import { editGuard } from './core/guards/edit.guard';
 import { adminGuard } from './core/guards/admin.guard';
 import { ShellComponent } from './shell/shell.component';
 
@@ -50,11 +51,13 @@ export const routes: Routes = [
       },
       {
         path: 'schedules/new',
+        canActivate: [editGuard],
         loadComponent: () =>
           import('./features/schedules/schedule-form.component').then(m => m.ScheduleFormComponent),
       },
       {
         path: 'schedules/:id/edit',
+        canActivate: [editGuard],
         loadComponent: () =>
           import('./features/schedules/schedule-form.component').then(m => m.ScheduleFormComponent),
       },

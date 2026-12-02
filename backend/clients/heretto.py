@@ -5,12 +5,34 @@ import logging
 from fastapi import HTTPException
 from typing import Any
 
+from clients.http import segment, shared_client
 from services.heretto_connection import HerettoConnection
 
 logger = logging.getLogger(__name__)
 
 
-def _heretto_exc(exc: httpx.HTTPStatusError) -> HTTPException:
+class HerettoAPIError(HTTPException):
+    """An HTTP error from Heretto, remembering the status Heretto actually returned.
+
+    ``status_code`` is what this API tells its own caller (often a generic 502), while
+    ``upstream_status`` lets a retry tell a temporary failure from a permanent one.
+    """
+
+    def __init__(self, status_code: int, detail: str, upstream_status: int):
+        super().__init__(status_code=status_code, detail=detail)
+        self.upstream_status = upstream_status
+
+
+# Heretto answers like this when the request itself is wrong; asking again cannot help.
+PERMANENT_UPSTREAM_STATUSES = frozenset({400, 401, 403, 404, 405, 409, 410, 422})
+
+
+def is_permanent_failure(exc: BaseException) -> bool:
+    """True when retrying *exc* is pointless (a rejected or missing request, not a hiccup)."""
+    return getattr(exc, "upstream_status", None) in PERMANENT_UPSTREAM_STATUSES
+
+
+def _heretto_exc(exc: httpx.HTTPStatusError) -> HerettoAPIError:
     status = exc.response.status_code
     try:
         body = exc.response.text[:500].strip()
@@ -19,12 +41,12 @@ def _heretto_exc(exc: httpx.HTTPStatusError) -> HTTPException:
     if body:
         logger.debug("Heretto API %d response body: %s", status, body)
     if status == 401:
-        return HTTPException(status_code=502, detail="Heretto API: authentication failed")
+        return HerettoAPIError(502, "Heretto API: authentication failed", status)
     if status == 403:
-        return HTTPException(status_code=502, detail="Heretto API: access forbidden")
+        return HerettoAPIError(502, "Heretto API: access forbidden", status)
     if status == 404:
-        return HTTPException(status_code=404, detail="Heretto API: resource not found")
-    return HTTPException(status_code=502, detail=f"Heretto API error ({status})")
+        return HerettoAPIError(404, "Heretto API: resource not found", status)
+    return HerettoAPIError(502, f"Heretto API error ({status})", status)
 
 
 class HerettoClient:
@@ -32,13 +54,8 @@ class HerettoClient:
         self._base_url = conn.api_base_url
         self._auth = conn.auth
 
-    def _client(self) -> httpx.AsyncClient:
-        return httpx.AsyncClient(
-            base_url=self._base_url,
-            auth=self._auth,
-            headers={"Content-Type": "application/json"},
-            timeout=30.0,
-        )
+    def _client(self):
+        return shared_client(self._base_url, self._auth, {"Content-Type": "application/json"})
 
     async def get_deployments(self) -> list[dict]:
         async with self._client() as c:
@@ -79,7 +96,7 @@ class HerettoClient:
 
     async def get_scenario_parameters(self, scenario_id: str) -> list[dict]:
         async with self._client() as c:
-            r = await c.get(f"/publishes/scenarios/{scenario_id}/parameters")
+            r = await c.get(f"/publishes/scenarios/{segment(scenario_id)}/parameters")
             try:
                 r.raise_for_status()
             except httpx.HTTPStatusError as exc:
@@ -97,7 +114,7 @@ class HerettoClient:
         ``status.result`` (SUCCESS / FAIL) is only set once it is.
         """
         async with self._client() as c:
-            r = await c.get(f"/files/{file_id}/publishes/{publish_id}")
+            r = await c.get(f"/files/{segment(file_id)}/publishes/{segment(publish_id)}")
             try:
                 r.raise_for_status()
             except httpx.HTTPStatusError as exc:
@@ -148,7 +165,7 @@ class HerettoClient:
                     "Heretto publish POST /files/%s/publishes scenario=%s",
                     file_id, scenario_id,
                 )
-                r = await c.post(f"/files/{file_id}/publishes", json=body)
+                r = await c.post(f"/files/{segment(file_id)}/publishes", json=body)
                 logger.debug("Heretto publish response: status=%d", r.status_code)
                 try:
                     r.raise_for_status()

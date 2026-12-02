@@ -6,6 +6,8 @@ import logging
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
+from settings import get_settings
+
 logger = logging.getLogger(__name__)
 
 # Module-level singleton
@@ -80,6 +82,10 @@ def _add_job(schedule_id: str, cron_expression: str, run_job_fn) -> bool:
         id=f"schedule:{schedule_id}",
         args=[schedule_id],
         replace_existing=True,
-        misfire_grace_time=60,
+        # A run missed because the app was down is still made if it is back within this
+        # long (coalesced into one), instead of a weekly publish silently not happening.
+        misfire_grace_time=max(1, int(get_settings().scheduler_misfire_grace_seconds)),
+        coalesce=True,
+        max_instances=1,
     )
     return True

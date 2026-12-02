@@ -9,7 +9,6 @@ folders and puts the files under a folder named for the bundle instead, so
 """
 
 import re
-import shutil
 import zipfile
 
 # Heretto bundles are ``ot-output/<output format>/...``: at most this many leading
@@ -47,15 +46,23 @@ def _wrapper_depth(file_paths: list[list[str]]) -> int:
     return depth
 
 
-def repack_bundle(src_path: str, dest_path: str, folder_name: str) -> int:
+def repack_bundle(
+    src_path: str, dest_path: str, folder_name: str,
+    max_uncompressed_bytes: int | None = None, max_files: int | None = None,
+) -> int:
     """Copy *src_path* to *dest_path* with every file under ``folder_name/``.
 
     The wrapper folders common to all files (``ot-output/scorm`` for a SCORM bundle) are
     removed first. File contents are copied unchanged, streamed in chunks so large
     bundles do not sit in memory. Returns the number of files written.
 
+    A bundle that unpacks to more than *max_uncompressed_bytes* or holds more than
+    *max_files* files is refused (a tiny ZIP can expand to fill the disk). The size is
+    counted as the data is copied, not taken from the sizes the ZIP declares, which a crafted
+    file can understate.
+
     Raises ValueError for an unusable folder name, an entry path that could escape the
-    folder, or a bundle with no files in it.
+    folder, a bundle over those limits, or a bundle with no files in it.
     """
     if (not folder_name or folder_name in (".", "..")
             or "/" in folder_name or "\\" in folder_name):
@@ -63,6 +70,9 @@ def repack_bundle(src_path: str, dest_path: str, folder_name: str) -> int:
 
     with zipfile.ZipFile(src_path) as zin:
         entries = [(info, _split(info.filename)) for info in zin.infolist()]
+        if max_files is not None and len(entries) > max_files:
+            raise ValueError(f"Bundle holds {len(entries)} entries, over the limit of {max_files}")
+        remaining = max_uncompressed_bytes
         depth = _wrapper_depth([parts for info, parts in entries if parts and not info.is_dir()])
 
         written = 0
@@ -82,7 +92,14 @@ def repack_bundle(src_path: str, dest_path: str, folder_name: str) -> int:
                 out.external_attr = _REGULAR_FILE  # never carry over symlink or odd modes
                 with zin.open(info) as reader, \
                         zout.open(out, "w", force_zip64=info.file_size >= zipfile.ZIP64_LIMIT) as writer:
-                    shutil.copyfileobj(reader, writer, _COPY_CHUNK)
+                    while chunk := reader.read(_COPY_CHUNK):
+                        if remaining is not None:
+                            remaining -= len(chunk)
+                            if remaining < 0:
+                                raise ValueError(
+                                    f"Bundle unpacks to more than the limit of {max_uncompressed_bytes} bytes"
+                                )
+                        writer.write(chunk)
                 written += 1
         if written == 0:
             raise ValueError("Bundle contains no files")

@@ -11,6 +11,7 @@ import { MatProgressSpinnerModule } from '@angular/material/progress-spinner';
 import { MatSnackBar, MatSnackBarModule } from '@angular/material/snack-bar';
 import { MatTooltipModule } from '@angular/material/tooltip';
 import { ApiService } from '../../core/services/api.service';
+import { PermissionsService } from '../../core/services/permissions.service';
 import { HerettoService } from '../../core/services/heretto.service';
 
 @Component({
@@ -114,7 +115,7 @@ import { HerettoService } from '../../core/services/heretto.service';
     <div class="sn-card">
       <div class="sn-card-header">
         <span class="section-title">Status Value Exclusions</span>
-        <span class="section-sub">Values checked below will not appear in the schedule status dropdown</span>
+        <span class="section-sub">Values checked below will not appear in the schedule status dropdown{{ permissions.canEdit() ? '' : ' (only an organization admin can change these)' }}</span>
       </div>
       <div class="sn-card-body">
         @if (valuesLoading) {
@@ -126,7 +127,8 @@ import { HerettoService } from '../../core/services/heretto.service';
           }
           @for (v of allValues; track v) {
             <div class="value-row">
-              <mat-checkbox [checked]="excludedSet.has(v)" (change)="toggleExclusion(v, $event.checked)">
+              <mat-checkbox [checked]="excludedSet.has(v)" [disabled]="!permissions.canEdit()"
+                (change)="toggleExclusion(v, $event.checked)">
                 {{ v }}
               </mat-checkbox>
             </div>
@@ -251,6 +253,7 @@ import { HerettoService } from '../../core/services/heretto.service';
 })
 export class SettingsComponent implements OnInit {
   private destroyRef = inject(DestroyRef);
+  permissions = inject(PermissionsService);
 
   backendOk = false;
   herettoOk = false;

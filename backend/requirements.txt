@@ -1,11 +1,15 @@
+# hop-core brings in FastAPI, SQLAlchemy, PyJWT, cryptography and the rest of the web stack.
 hop-core @ git+https://github.com/Heretto/hop-core.git@v0.1.20
-apscheduler>=3.10.4
-httpx>=0.27.0
-uvicorn[standard]>=0.29.0
-lxml>=5.2.0
-python-multipart>=0.0.9
-python-dotenv>=1.0.0
-alembic>=1.13.0
-slowapi>=0.1.9
-paramiko>=3.4.0
-boto3>=1.34.0
+
+# Direct dependencies, pinned to the versions the test suite runs against so a rebuild
+# cannot quietly pull in a different release. Update them together, then run the tests.
+apscheduler==3.11.2
+httpx==0.28.1
+uvicorn[standard]==0.34.2
+lxml==6.0.2
+python-multipart==0.0.20
+python-dotenv==1.1.0
+alembic==1.18.4
+slowapi==0.1.10
+paramiko==5.0.0
+boto3==1.43.92

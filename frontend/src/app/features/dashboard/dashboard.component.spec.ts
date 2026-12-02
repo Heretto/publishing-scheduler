@@ -1,3 +1,5 @@
+import { of } from 'rxjs';
+import { PermissionsService } from '../../core/services/permissions.service';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { NoopAnimationsModule } from '@angular/platform-browser/animations';
@@ -79,7 +81,12 @@ describe('DashboardComponent', () => {
   beforeEach(async () => {
     await TestBed.configureTestingModule({
     imports: [DashboardComponent, NoopAnimationsModule, RouterTestingModule],
-    providers: [provideHttpClient(withXhr(), withInterceptorsFromDi()), provideHttpClientTesting()]
+    providers: [
+      provideHttpClient(withXhr(), withInterceptorsFromDi()),
+      provideHttpClientTesting(),
+      // These specs are about the page, not about permissions: an editor, with no request made.
+      { provide: PermissionsService, useValue: { canEdit: () => true, refresh: () => of(true) } },
+    ]
 }).compileComponents();
 
     fixture = TestBed.createComponent(DashboardComponent);

@@ -14,6 +14,8 @@ export interface PublishResult {
 export interface JobResponsePayload {
   results?: PublishResult[];
   errors?: string[];
+  /** Things that did not stop the run but deserve a look, e.g. a map published without a translation. */
+  warnings?: string[];
 }
 
 /** One publish in Heretto, as last reported by the publish status poller. */

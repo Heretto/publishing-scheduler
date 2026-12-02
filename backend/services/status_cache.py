@@ -8,12 +8,17 @@ and the status filter dropdown, avoiding N individual REST calls at runtime.
 
 import asyncio
 import logging
+import time
 
 logger = logging.getLogger(__name__)
 
 # {connection_id: {doc_id: status_string}} — status may be "" when the document has no status set
 _caches: dict[str, dict[str, str]] = {}
+_distinct: dict[str, list[str]] = {}
+_loaded_at: dict[str, float] = {}   # time.monotonic() of the last successful load
 _loading: set[str] = set()
+# Keep references so a background load is not garbage collected while it runs.
+_tasks: set[asyncio.Task] = set()
 
 MAX_CACHE_SIZE = 500_000
 
@@ -23,14 +28,29 @@ def is_ready(connection_id: str) -> bool:
     return connection_id in _caches
 
 
-def get(connection_id: str, doc_id: str) -> str | None:
-    """Return the cached status for *doc_id*, or ``None`` if not in cache."""
+def age(connection_id: str) -> float | None:
+    """Seconds since the connection's cache was last loaded, or ``None`` if it never was."""
+    loaded = _loaded_at.get(connection_id)
+    return None if loaded is None else time.monotonic() - loaded
+
+
+def get(connection_id: str, doc_id: str, max_age: float | None = None) -> str | None:
+    """Return the cached status for *doc_id*, or ``None`` if not in cache.
+
+    With *max_age*, a cache last loaded longer ago than that counts as empty, so a caller
+    that is about to act on the status (publish, or refuse to) reads it from Heretto instead
+    of trusting an hours-old copy.
+    """
+    if max_age is not None:
+        current = age(connection_id)
+        if current is None or current > max_age:
+            return None
     return _caches.get(connection_id, {}).get(doc_id)
 
 
 def get_distinct_values(connection_id: str) -> list[str]:
     """Return sorted list of distinct non-empty status values across the connection's docs."""
-    return sorted({v for v in _caches.get(connection_id, {}).values() if v})
+    return list(_distinct.get(connection_id, []))
 
 
 def populate(connection_id: str, status_map: dict[str, str]) -> None:
@@ -44,7 +64,10 @@ def populate(connection_id: str, status_map: dict[str, str]) -> None:
         )
         status_map = dict(list(status_map.items())[:MAX_CACHE_SIZE])
     _caches[connection_id] = status_map
-    distinct = len({v for v in status_map.values() if v})
+    _loaded_at[connection_id] = time.monotonic()
+    # Worked out once per load: sorting every status on every request of a large repo is real work.
+    _distinct[connection_id] = sorted({v for v in status_map.values() if v})
+    distinct = len(_distinct[connection_id])
     logger.info(
         "Status cache populated for connection %s: %d documents, %d distinct status values",
         connection_id,
@@ -76,4 +99,6 @@ def ensure_loading(conn) -> None:
         finally:
             _loading.discard(conn.id)
 
-    asyncio.get_running_loop().create_task(_run())
+    task = asyncio.get_running_loop().create_task(_run())
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)

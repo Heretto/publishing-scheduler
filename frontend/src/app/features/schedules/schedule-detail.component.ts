@@ -13,6 +13,7 @@ import { catchError, map } from 'rxjs/operators';
 import { ScheduleService, Schedule } from '../../core/services/schedule.service';
 import { JobService, Job } from '../../core/services/job.service';
 import { HerettoService } from '../../core/services/heretto.service';
+import { PermissionsService } from '../../core/services/permissions.service';
 import { NotificationService } from '../../core/services/notification.service';
 import { StatusBadgeComponent } from '../../shared/components/status-badge/status-badge.component';
 import { CronDisplayComponent } from '../../shared/components/cron-display/cron-display.component';
@@ -63,22 +64,24 @@ import { extractDitavalIds } from './schedule-ditavals';
               <p class="banner-subtitle">{{ schedule.description }}</p>
             }
           </div>
-          <div class="banner-actions">
-            <button mat-stroked-button class="banner-btn" (click)="triggerNow()" aria-label="Run now">
-              <mat-icon>play_arrow</mat-icon> Run Now
-            </button>
-            <a mat-stroked-button class="banner-btn" [routerLink]="['/schedules', schedule.id, 'edit']" aria-label="Edit">
-              <mat-icon>edit</mat-icon> Edit
-            </a>
-            <button mat-stroked-button class="banner-btn" (click)="toggleEnabled()"
-              [attr.aria-label]="schedule.enabled ? 'Pause' : 'Enable'">
-              <mat-icon>{{ schedule.enabled ? 'pause_circle' : 'play_circle' }}</mat-icon>
-              {{ schedule.enabled ? 'Pause' : 'Enable' }}
-            </button>
-            <button mat-stroked-button class="banner-btn banner-btn-danger" (click)="deleteSchedule()" aria-label="Delete">
-              <mat-icon>delete</mat-icon> Delete
-            </button>
-          </div>
+          @if (permissions.canEdit()) {
+            <div class="banner-actions">
+              <button mat-stroked-button class="banner-btn" (click)="triggerNow()" aria-label="Run now">
+                <mat-icon>play_arrow</mat-icon> Run Now
+              </button>
+              <a mat-stroked-button class="banner-btn" [routerLink]="['/schedules', schedule.id, 'edit']" aria-label="Edit">
+                <mat-icon>edit</mat-icon> Edit
+              </a>
+              <button mat-stroked-button class="banner-btn" (click)="toggleEnabled()"
+                [attr.aria-label]="schedule.enabled ? 'Pause' : 'Enable'">
+                <mat-icon>{{ schedule.enabled ? 'pause_circle' : 'play_circle' }}</mat-icon>
+                {{ schedule.enabled ? 'Pause' : 'Enable' }}
+              </button>
+              <button mat-stroked-button class="banner-btn banner-btn-danger" (click)="deleteSchedule()" aria-label="Delete">
+                <mat-icon>delete</mat-icon> Delete
+              </button>
+            </div>
+          }
         </div>
       </div>
       <!-- Record header fields -->
@@ -440,9 +443,11 @@ import { extractDitavalIds } from './schedule-ditavals';
                 </div>
                 <h2>No jobs yet</h2>
                 <p>This schedule hasn't run yet. Trigger it manually or wait for the next scheduled run.</p>
-                <button mat-stroked-button (click)="triggerNow()">
-                  <mat-icon>play_arrow</mat-icon> Run Now
-                </button>
+                @if (permissions.canEdit()) {
+                  <button mat-stroked-button (click)="triggerNow()">
+                    <mat-icon>play_arrow</mat-icon> Run Now
+                  </button>
+                }
               </div>
             }
           </div><!-- /tab-panel-jobs -->
@@ -914,6 +919,7 @@ import { extractDitavalIds } from './schedule-ditavals';
 })
 export class ScheduleDetailComponent implements OnInit {
   private destroyRef = inject(DestroyRef);
+  permissions = inject(PermissionsService);
 
   schedule: Schedule | null = null;
   loading = true;
