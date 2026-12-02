@@ -144,7 +144,7 @@ app: FastAPI = create_hop_app(
         settings_router.router,
     ],
     title="Heretto Publishing Scheduler",
-    version="2.0.0",
+    version="2.1.0",
     description="Scheduled publishing jobs for Heretto content, with SSO and multi-tenancy.",
     include_credentials_router=True,
     include_agents_router=False,
