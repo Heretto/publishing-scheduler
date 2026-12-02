@@ -488,14 +488,22 @@ Run Uvicorn under a process supervisor (e.g. systemd). Build the frontend with `
 ### Backup & restore
 
 ```bash
-# Back up
-docker compose cp backend:/app/data/scheduler.db ./scheduler-backup.db
+# Back up (safe while the app is running)
+docker compose exec backend python -c "import sqlite3; s=sqlite3.connect('/app/data/scheduler.db'); d=sqlite3.connect('/app/data/backup.db'); s.backup(d); d.close(); s.close()"
+docker compose cp backend:/app/data/backup.db ./scheduler-backup.db
+docker compose exec backend rm /app/data/backup.db
 
 # Restore
 docker compose stop backend
 docker compose cp ./scheduler-backup.db backend:/app/data/scheduler.db
+docker compose run --rm --no-deps backend rm -f /app/data/scheduler.db-wal /app/data/scheduler.db-shm
 docker compose start backend
 ```
+
+The database runs in WAL mode (see [Database](#database)), so recent writes sit in `scheduler.db-wal` beside
+`scheduler.db`. **Do not back up by copying `scheduler.db` alone**: the copy can be missing recent data, or be unreadable.
+Use SQLite's backup call as above (or stop the app first and copy the `.db`, `-wal` and `-shm` files together). When
+restoring, remove the old `-wal` and `-shm` files, as above, so they are not applied to the restored database.
 
 Back up `ENCRYPTION_KEY` alongside the database file.
 
