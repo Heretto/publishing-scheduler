@@ -157,6 +157,57 @@ RETRY_MAX_DELAY_MS=30000
 RETRY_BACKOFF_MULTIPLIER=2
 ```
 
+Handling many schedules at once:
+
+```bash
+MAX_CONCURRENT_RUNS=8                     # schedule runs preparing/submitting at the same time; the rest wait their turn
+SCHEDULER_MISFIRE_GRACE_SECONDS=3600      # a run missed because the app was down is still made if it is back within this long
+STATUS_CHECK_MAX_AGE_SECONDS=300          # status gates trust a cached status only if it is this recent
+```
+
+`MAX_CONCURRENT_RUNS` matters when many schedules share a cron time: each active run makes a stream of Heretto calls, so
+the rest are queued instead of all starting together. Heretto itself publishes only a few jobs at a time, so spreading
+schedules out (a few minutes apart) also keeps its queue short for the people who publish by hand.
+
+### Database
+
+SQLite is the default. The app switches every connection to WAL mode with a longer busy timeout, so readers and the
+writer no longer block each other under load:
+
+```bash
+SQLITE_WAL=true
+SQLITE_BUSY_TIMEOUT_MS=30000
+```
+
+Foreign keys are deliberately not enforced by SQLite, because `schedules.org_id` is stored in a different UUID format
+from hop-core's `organizations.id`; dependent rows are deleted explicitly instead.
+
+### Access control
+
+Anyone in the organization can *view* schedules, jobs and the dashboard. Changing a schedule, its delivery target or the
+status exclusions, and running a schedule, needs an **organization admin**, because those act with the organization's
+shared Heretto account and can send publish bundles to a server of the editor's choosing:
+
+```bash
+MEMBERS_CAN_EDIT=false                    # true lets every member do these things
+```
+
+The first account in a single-organization setup is the admin; everyone who signs up afterwards is a member. In
+`SINGLE_ORG_MODE`, **anyone who can reach the app can register and join the organization** unless you restrict sign-up
+with `ALLOWED_EMAIL_DOMAINS` or `SSO_ONLY=true`. The app logs a warning at startup when it is left open.
+
+### Where the app will send requests
+
+```bash
+HERETTO_ALLOWED_HOSTS=heretto.com         # the Heretto connection's host must be one of these domains ("" = any public host)
+DELIVERY_ALLOW_PRIVATE_HOSTS=false        # true allows an SFTP target on a private address (a server inside your network)
+TRUSTED_PROXIES=127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,::1/128
+```
+
+The Heretto connection sends its API token to its host, so a connection pointing anywhere else is refused, as is any host
+that resolves to a private or loopback address. `TRUSTED_PROXIES` lists the proxies whose `X-Forwarded-For` header is
+believed when counting rate limits; from anyone else the header is ignored.
+
 ### Tokens and email
 
 ```bash
@@ -410,7 +461,11 @@ CORS_ORIGINS=https://scheduler.yourcompany.com
 FRONTEND_BASE_URL=https://scheduler.yourcompany.com
 ```
 
-Front with a TLS-terminating reverse proxy. Run a **single** backend instance — APScheduler has no distributed lock and multiple replicas would each fire the same schedule.
+Front with a TLS-terminating reverse proxy (the nginx in the frontend image speaks plain HTTP, and sends the original
+`X-Forwarded-Proto` through so the app sets HSTS only for real HTTPS requests). On startup the app refuses to run in
+production with placeholder or short signing secrets, and warns about insecure cookies and open sign-up. The compose file
+sets container memory and CPU limits (`BACKEND_MEM_LIMIT`, `BACKEND_CPUS`), a restart policy and log rotation; raise the
+limits for very large bundles. Run a **single** backend instance — APScheduler has no distributed lock and multiple replicas would each fire the same schedule.
 
 ### Without Docker
 
@@ -423,7 +478,11 @@ Run Uvicorn under a process supervisor (e.g. systemd). Build the frontend with `
 - [ ] `COOKIE_SECURE=true` behind HTTPS
 - [ ] Secrets injected from a secret manager, not committed
 - [ ] `ENCRYPTION_KEY` backed up somewhere recoverable
-- [ ] TLS terminated in front of the app
+- [ ] TLS terminated in front of the app (the shipped nginx listens on plain HTTP)
+- [ ] `ALLOWED_EMAIL_DOMAINS` or `SSO_ONLY=true` set if the app is reachable by people outside your organization
+- [ ] Port 3000 not exposed to the network (the shipped compose file binds it to `127.0.0.1`)
+- [ ] `APP_SECRET_KEY` and `JWT_SECRET_KEY` are random and at least 32 characters (production start is refused otherwise)
+- [ ] Behind a load balancer: configure nginx's `ngx_http_realip_module` so rate limits see the real client address
 - [ ] Database backups scheduled and restore tested
 
 ### Backup & restore
@@ -444,7 +503,9 @@ Back up `ENCRYPTION_KEY` alongside the database file.
 
 ## API Reference
 
-All endpoints are under `/api/v1` and require authentication. Interactive docs are at `/docs` (Swagger UI) and `/redoc`. The only unauthenticated endpoint is `GET /api/health`.
+All endpoints are under `/api/v1` and require authentication. The only unauthenticated endpoint is `GET /api/health` (plus the sign-in endpoints). Interactive docs (`/docs`, `/redoc`, `/openapi.json`) are available when `APP_ENV=development`; in production they are off unless `ENABLE_API_DOCS=true`.
+
+Writes (`POST`, `PUT`, `PATCH`, `DELETE` on schedules, delivery targets and status exclusions, and `trigger`) need an organization admin; see [Access control](#access-control). `GET /api/v1/settings/permissions` returns `{"can_edit": true|false}` for the signed-in user, which the UI uses to hide controls that would be refused.
 
 ### Schedules
 
@@ -456,7 +517,7 @@ All endpoints are under `/api/v1` and require authentication. Interactive docs a
 | PUT | `/api/v1/schedules/{schedule_id}` |
 | DELETE | `/api/v1/schedules/{schedule_id}` |
 | PATCH | `/api/v1/schedules/{schedule_id}/toggle` |
-| POST | `/api/v1/schedules/{schedule_id}/trigger` |
+| POST | `/api/v1/schedules/{schedule_id}/trigger` (returns `202`; the run continues in the background, follow it in Job History) |
 
 ### Jobs
 
@@ -467,7 +528,7 @@ All endpoints are under `/api/v1` and require authentication. Interactive docs a
 
 ### Dashboard, settings, and Heretto proxy
 
-See `/docs` for the full list — it is generated from the code and always current.
+Run with `APP_ENV=development` and open `/docs` for the full list — it is generated from the code and always current.
 
 ---
 
@@ -504,6 +565,26 @@ Required settings are missing. Run `bash backend/scripts/setup.sh` locally, or c
 **Schedule auto-disabled**
 
 The circuit breaker tripped after `SCHEDULER_MAX_CONSECUTIVE_FAILURES` consecutive failures, counting publishes that failed in Heretto. Fix the underlying cause in the Jobs view, then re-enable the schedule.
+
+**An edit, a delivery target or Run Now is refused with "Only an organization admin…"**
+
+Changes need an organization admin (see [Access control](#access-control)). Ask an admin, or set `MEMBERS_CAN_EDIT=true`.
+
+**"…is not an allowed Heretto host" under Credentials**
+
+The Heretto connection's host must be under `HERETTO_ALLOWED_HOSTS` (default `heretto.com`) and must resolve to a public address.
+
+**Saving an SFTP delivery target fails with "SFTP host not allowed"**
+
+The host resolves to a private or loopback address. For an SFTP server inside your own network, set `DELIVERY_ALLOW_PRIVATE_HOSTS=true`.
+
+**The app won't start: "Refusing to start with insecure settings"**
+
+`APP_SECRET_KEY` or `JWT_SECRET_KEY` is a placeholder (`change-me…`) or shorter than 32 characters. Generate each with `openssl rand -hex 32`.
+
+**A scheduled run shows Skipped: "previous run … still in progress"**
+
+The previous run of that schedule is still in Heretto's queue. It is skipped rather than doubling the load; check the earlier job.
 
 **A job shows Failed but Heretto accepted the request**
 

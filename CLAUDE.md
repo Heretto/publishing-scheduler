@@ -38,6 +38,10 @@ Backend entry points:
 - `backend/services/scheduler.py` — APScheduler wrapper; loads schedules at startup
 - `backend/services/delivery_poller.py` — background task polling Heretto Deploy for bundle delivery
 - `backend/services/bundle_filename.py` — filename templates (`{document}`, `{ditaval}`, …) for delivered bundles
+- `backend/access.py`, `validation.py`, `security_checks.py`, `db_tuning.py`, `http_safety.py` — who may change things, input rules, startup security checks, SQLite tuning, response-safety helpers
+- `backend/services/net_policy.py` — which hosts the app will send requests to (Heretto allowlist, SSRF check)
+- `backend/services/retention.py` — pruning of old job history and the deliveries tied to it
+- `backend/clients/http.py` — pooled shared HTTP client and `segment()` for ids in URLs
 - `backend/services/bundle_repack.py` — optionally rewrites a bundle so its files sit in one folder named after the ZIP (Heretto's `ot-output/<format>/` wrappers removed)
 - `backend/services/status_cache.py` — in-memory document status cache (populated at startup, refreshed hourly)
 - `backend/services/status_exclusions.py` — decides which maps are blocked from publishing based on their Heretto status
@@ -79,6 +83,26 @@ a publish still queued after `PUBLISH_QUEUE_TIMEOUT_SECONDS`, or still processin
 fails the job. Queued publishes are only re-read every `PUBLISH_QUEUED_POLL_INTERVAL_SECONDS`
 (tracked in memory); running ones every tick. `JOB_TIMEOUT_SECONDS` now only bounds submission. Anything that should depend on the
 *real* outcome (failure counts, deliveries) belongs in `finalize_job()`, not in the executor.
+
+**Concurrency and database connections**: a schedule run reads everything it needs from the database
+up front and calls `db.rollback()` before the Heretto-bound preparation, because a session holds its pooled
+connection until its transaction ends (the pool is only 15). Runs queue behind `MAX_CONCURRENT_RUNS`.
+Submission is **per map**, each retried on its own (`_retry` skips permanent failures such as a 404): retrying
+a whole list re-submitted maps that had already gone through. One executor is shared by the scheduler and the
+routes (`services.job_executor.get_executor()`); a run is also refused while the database shows a previous run
+of that schedule still `running`, and `recover_interrupted_jobs()` fails jobs a restart left half-submitted.
+Manual runs start in the background (`start_run`) and the route returns `202`.
+
+**Access control**: reading is open to every member; writes use `access.EditorCtx` (admin unless
+`MEMBERS_CAN_EDIT`). New write routes must use it. Ids and names that reach a Heretto URL are validated in
+`validation.py` and built into paths with `clients.http.segment()`: use both for any new id.
+
+**Status gates fail closed**: `services/status_exclusions.py` treats a document whose status cannot be read as
+excluded, and executor runs ask for statuses no older than `STATUS_CHECK_MAX_AGE_SECONDS`.
+
+**SQLite**: `db_tuning.py` sets WAL and a busy timeout after migrations. Do **not** enable
+`PRAGMA foreign_keys`: `schedules.org_id` is stored in a different UUID format from hop-core's
+`organizations.id`, so every insert would fail. Delete dependent rows explicitly (see `services/retention.py`).
 
 **Circuit breaker**: `SCHEDULER_MAX_CONSECUTIVE_FAILURES` (default 5) consecutive job
 failures — counted when a job reaches its final state, so publishes that fail in Heretto count —

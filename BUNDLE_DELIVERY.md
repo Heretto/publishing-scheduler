@@ -131,6 +131,7 @@ Every Heretto bundle starts with the same wrapper folders, `ot-output/<output fo
 - The folder name is the delivered file name without `.zip`, so it follows the [bundle filename template](#bundle-filename-optional).
 - Only the wrapper folders common to every file in the bundle are removed, and at most two levels (`ot-output` and the output format). A bundle with several output formats keeps each format's folder (`AcmeDocs_UserGuide/scorm/…`, `AcmeDocs_UserGuide/pdf/…`) so files cannot collide. Folders below that level are kept as they are.
 - File contents are copied unchanged. Entries are written as plain files, and an entry whose path could escape the folder (`..`, an absolute path) fails the delivery instead of being delivered.
+- A bundle that unpacks to more than `REPACK_MAX_UNCOMPRESSED_BYTES` (default 20 GiB) or holds more than `REPACK_MAX_FILES` (default 200,000) entries is refused; the size is counted as the data is copied, since a crafted ZIP can understate it.
 - A bundle with no files fails the delivery with a clear error.
 - Repacking reads the downloaded bundle and writes a second copy before uploading, so it needs temporary disk space for both and adds a little time per bundle. This is negligible for typical bundles and noticeable for very large ones.
 
@@ -160,9 +161,23 @@ PUBLISH_STATUS_POLL_INTERVAL_SECONDS=15   # How often running jobs are checked a
 PUBLISH_QUEUED_POLL_INTERVAL_SECONDS=60   # How often publishes still queued in Heretto are checked
 PUBLISH_QUEUE_TIMEOUT_SECONDS=86400       # A publish queued this long fails the job (backstop)
 PUBLISH_RUN_TIMEOUT_SECONDS=7200          # A publish processing this long after starting fails the job
+DELIVERY_UPLOAD_TIMEOUT_SECONDS=1800      # Longest a single upload may take before it is cancelled
+DELIVERY_MAX_BUNDLE_BYTES=5368709120      # Largest bundle that will be downloaded (5 GiB)
+DELIVERY_ALLOW_PRIVATE_HOSTS=false        # Allow SFTP targets on private addresses
+REPACK_MAX_UNCOMPRESSED_BYTES=21474836480 # Largest a bundle may unpack to when the folder option is on (20 GiB)
+REPACK_MAX_FILES=200000                   # Most entries a bundle may hold when the folder option is on
 DELIVERY_POLL_INTERVAL_SECONDS=60   # How often the poller checks for pending deliveries
 DELIVERY_MAX_POLL_ATTEMPTS=60       # Max attempts before marking a delivery failed (~1 hour at 60s intervals)
 ```
+
+### Reliability and limits
+
+- **SFTP uploads are atomic.** A bundle is uploaded as `<name>.zip.part` and renamed into place when complete, so whatever picks up files on the server never sees a half-written bundle, and a failed upload leaves no truncated file under the real name. (If the server lacks OpenSSH's `posix-rename`, the old file is removed and the new one renamed.)
+- **Uploads can be cancelled.** An upload that exceeds `DELIVERY_UPLOAD_TIMEOUT_SECONDS` (default 1800) stops at its next progress callback instead of carrying on in the background. Raise it for very large bundles on slow links.
+- **S3 uploads use multipart.** Large bundles are sent in parts and retried part by part (a single PUT cannot exceed 5 GB), with connect and read timeouts set.
+- **Download limit.** A bundle larger than `DELIVERY_MAX_BUNDLE_BYTES` (default 5 GiB) is refused, by its declared size and again as it downloads.
+- **Credential problems are reported, not waited out.** If Heretto answers the bundle download with 401 or 403, the delivery fails at once with a clear message. Other 4xx answers still mean "not ready yet" and are retried.
+- **SFTP hosts.** A host that resolves to a private or loopback address is refused when the target is saved and again at delivery, unless `DELIVERY_ALLOW_PRIVATE_HOSTS=true` (for an SFTP server inside your own network). Only an organization admin can set or remove a delivery target.
 
 ### Delivery status
 
