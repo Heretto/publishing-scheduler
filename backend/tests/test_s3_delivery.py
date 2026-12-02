@@ -56,55 +56,48 @@ class TestS3DeliveryClientUpload:
             "secret_access_key": "SECRET",
         })
 
-    def test_upload_calls_put_object(self):
+    def test_upload_uses_upload_file_so_large_bundles_go_multipart(self):
         client = self._make_client()
         mock_s3 = MagicMock()
 
-        with patch("clients.s3_delivery.boto3.client", return_value=mock_s3), \
-             patch("builtins.open", mock_open(read_data=b"zip-bytes")):
+        with patch("clients.s3_delivery.boto3.client", return_value=mock_s3):
             client._upload("bundle.zip", "/tmp/bundle.zip")
 
-        mock_s3.put_object.assert_called_once()
-        call_kwargs = mock_s3.put_object.call_args.kwargs
-        assert call_kwargs["Bucket"] == "my-bucket"
-        assert call_kwargs["Key"] == "pub/bundle.zip"
+        mock_s3.upload_file.assert_called_once_with("/tmp/bundle.zip", "my-bucket", "pub/bundle.zip")
+        mock_s3.put_object.assert_not_called()      # a single PUT cannot send more than 5 GB
 
     def test_key_no_prefix(self):
         client = self._make_client(prefix="")
         mock_s3 = MagicMock()
 
-        with patch("clients.s3_delivery.boto3.client", return_value=mock_s3), \
-             patch("builtins.open", mock_open(read_data=b"")):
+        with patch("clients.s3_delivery.boto3.client", return_value=mock_s3):
             client._upload("bundle.zip", "/tmp/bundle.zip")
 
-        call_kwargs = mock_s3.put_object.call_args.kwargs
-        assert call_kwargs["Key"] == "bundle.zip"
+        assert mock_s3.upload_file.call_args.args[2] == "bundle.zip"
 
     def test_boto3_client_created_with_correct_credentials(self):
         client = self._make_client()
         mock_s3 = MagicMock()
 
-        with patch("clients.s3_delivery.boto3.client", return_value=mock_s3) as mock_boto, \
-             patch("builtins.open", mock_open(read_data=b"")):
+        with patch("clients.s3_delivery.boto3.client", return_value=mock_s3) as mock_boto:
             client._upload("bundle.zip", "/tmp/bundle.zip")
 
-        mock_boto.assert_called_once_with(
-            "s3",
-            region_name="us-east-1",
-            aws_access_key_id="AKID",
-            aws_secret_access_key="SECRET",
-        )
+        kwargs = mock_boto.call_args.kwargs
+        assert mock_boto.call_args.args == ("s3",)
+        assert (kwargs["region_name"], kwargs["aws_access_key_id"], kwargs["aws_secret_access_key"]) == (
+            "us-east-1", "AKID", "SECRET")
+        # Timeouts are set, so a stalled connection does not wait on boto's long defaults.
+        assert kwargs["config"].connect_timeout == 10 and kwargs["config"].read_timeout == 120
 
     def test_client_error_wrapped_in_runtime_error(self):
         client = self._make_client()
         mock_s3 = MagicMock()
-        mock_s3.put_object.side_effect = ClientError(
+        mock_s3.upload_file.side_effect = ClientError(
             {"Error": {"Code": "NoSuchBucket", "Message": "bucket missing"}},
             "PutObject",
         )
 
-        with patch("clients.s3_delivery.boto3.client", return_value=mock_s3), \
-             patch("builtins.open", mock_open(read_data=b"")):
+        with patch("clients.s3_delivery.boto3.client", return_value=mock_s3):
             with pytest.raises(RuntimeError, match="S3 upload failed"):
                 client._upload("bundle.zip", "/tmp/bundle.zip")
 
@@ -117,12 +110,10 @@ class TestS3DeliveryClientUpload:
         })
         mock_s3 = MagicMock()
 
-        with patch("clients.s3_delivery.boto3.client", return_value=mock_s3), \
-             patch("builtins.open", mock_open(read_data=b"")):
+        with patch("clients.s3_delivery.boto3.client", return_value=mock_s3):
             client._upload("out.zip", "/tmp/out.zip")
 
-        key = mock_s3.put_object.call_args.kwargs["Key"]
-        assert key == "a/b/c/out.zip"
+        assert mock_s3.upload_file.call_args.args[2] == "a/b/c/out.zip"
 
 
 @pytest.mark.asyncio

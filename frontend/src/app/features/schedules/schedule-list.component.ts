@@ -10,6 +10,7 @@ import { MatProgressSpinnerModule } from '@angular/material/progress-spinner';
 import { MatTooltipModule } from '@angular/material/tooltip';
 import { ScheduleService, Schedule } from '../../core/services/schedule.service';
 import { NotificationService } from '../../core/services/notification.service';
+import { PermissionsService } from '../../core/services/permissions.service';
 import { StatusBadgeComponent } from '../../shared/components/status-badge/status-badge.component';
 import { CronDisplayComponent } from '../../shared/components/cron-display/cron-display.component';
 import { HopConfirmDialogComponent } from '@heretto/hop-ui';
@@ -36,11 +37,13 @@ import { HopConfirmDialogComponent } from '@heretto/hop-ui';
             Manage and monitor automated publishing jobs across your organization.
           </p>
         </div>
-        <div class="banner-right">
-          <a mat-flat-button class="create-btn" routerLink="new" aria-label="New Schedule">
-            <mat-icon>add</mat-icon> New Schedule
-          </a>
-        </div>
+        @if (permissions.canEdit()) {
+          <div class="banner-right">
+            <a mat-flat-button class="create-btn" routerLink="new" aria-label="New Schedule">
+              <mat-icon>add</mat-icon> New Schedule
+            </a>
+          </div>
+        }
       </div>
     </div>
     
@@ -139,10 +142,14 @@ import { HopConfirmDialogComponent } from '@heretto/hop-ui';
           <mat-icon>event_repeat</mat-icon>
         </div>
         <h2>No schedules configured</h2>
-        <p>Create your first publishing schedule to start automating deployments.</p>
-        <a mat-flat-button color="primary" routerLink="new">
-          <mat-icon>add</mat-icon> Create a Schedule
-        </a>
+        @if (permissions.canEdit()) {
+          <p>Create your first publishing schedule to start automating deployments.</p>
+          <a mat-flat-button color="primary" routerLink="new">
+            <mat-icon>add</mat-icon> Create a Schedule
+          </a>
+        } @else {
+          <p>An organization admin can create the first publishing schedule.</p>
+        }
       </div>
     }
     
@@ -243,21 +250,23 @@ import { HopConfirmDialogComponent } from '@heretto/hop-ui';
                     </div>
                   }
                 </div>
-                <div class="card-actions" (click)="$event.stopPropagation()">
-                  <button mat-icon-button class="action-btn" (click)="triggerNow(s)"
-                    matTooltip="Run now" [attr.aria-label]="'Run ' + s.name + ' now'">
-                    <mat-icon>play_arrow</mat-icon>
-                  </button>
-                  <a mat-icon-button class="action-btn" [routerLink]="[s.id, 'edit']"
-                    matTooltip="Edit" [attr.aria-label]="'Edit ' + s.name"
-                    (click)="$event.stopPropagation()">
-                    <mat-icon>edit</mat-icon>
-                  </a>
-                  <button mat-icon-button class="action-btn action-btn-danger" (click)="deleteSchedule(s)"
-                    matTooltip="Delete" [attr.aria-label]="'Delete ' + s.name">
-                    <mat-icon>delete</mat-icon>
-                  </button>
-                </div>
+                @if (permissions.canEdit()) {
+                  <div class="card-actions" (click)="$event.stopPropagation()">
+                    <button mat-icon-button class="action-btn" (click)="triggerNow(s)"
+                      matTooltip="Run now" [attr.aria-label]="'Run ' + s.name + ' now'">
+                      <mat-icon>play_arrow</mat-icon>
+                    </button>
+                    <a mat-icon-button class="action-btn" [routerLink]="[s.id, 'edit']"
+                      matTooltip="Edit" [attr.aria-label]="'Edit ' + s.name"
+                      (click)="$event.stopPropagation()">
+                      <mat-icon>edit</mat-icon>
+                    </a>
+                    <button mat-icon-button class="action-btn action-btn-danger" (click)="deleteSchedule(s)"
+                      matTooltip="Delete" [attr.aria-label]="'Delete ' + s.name">
+                      <mat-icon>delete</mat-icon>
+                    </button>
+                  </div>
+                }
               </div>
             </div>
           </article>
@@ -667,6 +676,7 @@ import { HopConfirmDialogComponent } from '@heretto/hop-ui';
 })
 export class ScheduleListComponent implements OnInit {
   private destroyRef = inject(DestroyRef);
+  permissions = inject(PermissionsService);
 
   schedules: Schedule[] = [];
   loading = true;

@@ -2,6 +2,7 @@
 
 import json
 import logging
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Annotated
 
@@ -9,22 +10,36 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from hop_core.api.dependencies import CurrentUserContext, get_current_active_user_with_org
 from hop_core.db import get_db
 
+from access import OrgCtx
 from models import JobHistory, Schedule
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
-OrgCtx = Annotated[CurrentUserContext, Depends(get_current_active_user_with_org)]
 DB = Annotated[Session, Depends(get_db)]
+
+# Building the summary reads and parses every job payload of the last 30 days, and every
+# open dashboard asks for it again on a timer. Serve a recent answer instead.
+_CACHE_SECONDS = 30
+_cache: dict[str, tuple[float, dict]] = {}
 
 
 @router.get("/summary")
 def get_summary(ctx: OrgCtx, db: DB):
     org_id = str(ctx.organization_id)
+    cached = _cache.get(org_id)
+    now = time.monotonic()
+    if cached and now - cached[0] < _CACHE_SECONDS:
+        return cached[1]
+    summary = _build_summary(org_id, db)
+    _cache[org_id] = (now, summary)
+    return summary
+
+
+def _build_summary(org_id: str, db: Session) -> dict:
 
     # Get all schedule IDs for this org
     schedules = db.query(Schedule.id, Schedule.name).filter(Schedule.org_id == org_id).all()

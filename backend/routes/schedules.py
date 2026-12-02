@@ -8,33 +8,33 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
-from hop_core.api.dependencies import CurrentUserContext, get_current_active_user_with_org
 from hop_core.core.security import decrypt_credentials, encrypt_credentials
 from hop_core.db import get_db
 
+from access import EditorCtx, OrgCtx
 from limiter import limiter
 from models import DeliveryTarget, Schedule
 from services import scheduler as sched
 from services.bundle_filename import validate_template
 from services.heretto_connection import NoHerettoConnection, get_heretto_connection
+from services.job_executor import get_executor, run_scheduled_job, start_run
+from services.net_policy import assert_delivery_host
 from services.status_exclusions import excluded_documents
 from utils import parse_ids
+from validation import safe_id, safe_ids, safe_publish_parameters, safe_release_map
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/schedules", tags=["schedules"])
 
-# Shared dependency aliases
-OrgCtx = Annotated[CurrentUserContext, Depends(get_current_active_user_with_org)]
+# Shared dependency aliases (OrgCtx: any member; EditorCtx: an admin, see access.py)
 DB = Annotated[Session, Depends(get_db)]
-
-_ID_MAX_LEN = 255
 
 
 # ── Pydantic schemas ───────────────────────────────────────────────────────────
 
 class ScheduleCreate(BaseModel):
-    name: str = Field(..., max_length=255)
+    name: str = Field(..., min_length=1, max_length=255)
     description: str = Field("", max_length=2000)
     cron_expression: str = Field(..., max_length=100)
     scenario_ids: list[str] = Field(..., max_length=20)
@@ -55,6 +55,12 @@ class ScheduleCreate(BaseModel):
         if isinstance(v, list):
             return [str(x) for x in v]
         return v  # type: ignore[return-value]
+
+    @field_validator("scenario_ids", mode="after")
+    @classmethod
+    def check_scenario_ids(cls, v: list[str]) -> list[str]:
+        return safe_ids(v, "scenario id")
+
     deployment_id: str = Field("", max_length=255)
     document_ids: list[str] = Field([], max_length=500)
     folder_ids: list[str] = Field([], max_length=100)
@@ -65,13 +71,25 @@ class ScheduleCreate(BaseModel):
     publish_parameters: list[list[dict]] = Field([], max_length=50)
     required_status: str | None = Field(None, max_length=100)
 
-    @field_validator("document_ids", "folder_ids", "locales", mode="after")
+    @field_validator("document_ids", "folder_ids", mode="after")
     @classmethod
-    def check_item_lengths(cls, v: list[str]) -> list[str]:
-        for item in v:
-            if len(item) > _ID_MAX_LEN:
-                raise ValueError(f"Each item must be at most {_ID_MAX_LEN} characters")
-        return v
+    def check_ids(cls, v: list[str]) -> list[str]:
+        return safe_ids(v, "document or folder id")
+
+    @field_validator("locales", mode="after")
+    @classmethod
+    def check_locales(cls, v: list[str]) -> list[str]:
+        return safe_ids(v, "locale", allow_empty=True)   # "" is the source language
+
+    @field_validator("deployment_id", "branch", mode="after")
+    @classmethod
+    def check_single_id(cls, v: str) -> str:
+        return safe_id(v, "deployment or branch id") if v else v
+
+    @field_validator("document_releases", mode="after")
+    @classmethod
+    def check_releases(cls, v: dict[str, str]) -> dict[str, str]:
+        return safe_release_map(v)
 
     @field_validator("publish_parameters", mode="after")
     @classmethod
@@ -79,11 +97,11 @@ class ScheduleCreate(BaseModel):
         for param_set in v:
             if len(param_set) > 100:
                 raise ValueError("Each parameter set may contain at most 100 entries")
-        return v
+        return safe_publish_parameters(v)
 
 
 class ScheduleUpdate(BaseModel):
-    name: str | None = Field(None, max_length=255)
+    name: str | None = Field(None, min_length=1, max_length=255)
     description: str | None = Field(None, max_length=2000)
     cron_expression: str | None = Field(None, max_length=100)
     scenario_ids: list[str] | None = Field(None, max_length=20)
@@ -106,6 +124,12 @@ class ScheduleUpdate(BaseModel):
         if isinstance(v, list):
             return [str(x) for x in v]
         return v  # type: ignore[return-value]
+
+    @field_validator("scenario_ids", mode="after")
+    @classmethod
+    def check_scenario_ids(cls, v: list[str] | None) -> list[str] | None:
+        return v if v is None else safe_ids(v, "scenario id")
+
     deployment_id: str | None = Field(None, max_length=255)
     document_ids: list[str] | None = Field(None, max_length=500)
     folder_ids: list[str] | None = Field(None, max_length=100)
@@ -116,15 +140,25 @@ class ScheduleUpdate(BaseModel):
     publish_parameters: list[list[dict]] | None = Field(None, max_length=50)
     required_status: str | None = Field(None, max_length=100)
 
-    @field_validator("document_ids", "folder_ids", "locales", mode="after")
+    @field_validator("document_ids", "folder_ids", mode="after")
     @classmethod
-    def check_item_lengths(cls, v: list[str] | None) -> list[str] | None:
-        if v is None:
-            return v
-        for item in v:
-            if len(item) > _ID_MAX_LEN:
-                raise ValueError(f"Each item must be at most {_ID_MAX_LEN} characters")
-        return v
+    def check_ids(cls, v: list[str] | None) -> list[str] | None:
+        return v if v is None else safe_ids(v, "document or folder id")
+
+    @field_validator("locales", mode="after")
+    @classmethod
+    def check_locales(cls, v: list[str] | None) -> list[str] | None:
+        return v if v is None else safe_ids(v, "locale", allow_empty=True)
+
+    @field_validator("deployment_id", "branch", mode="after")
+    @classmethod
+    def check_single_id(cls, v: str | None) -> str | None:
+        return safe_id(v, "deployment or branch id") if v else v
+
+    @field_validator("document_releases", mode="after")
+    @classmethod
+    def check_releases(cls, v: dict[str, str] | None) -> dict[str, str] | None:
+        return v if v is None else safe_release_map(v)
 
     @field_validator("publish_parameters", mode="after")
     @classmethod
@@ -134,7 +168,7 @@ class ScheduleUpdate(BaseModel):
         for param_set in v:
             if len(param_set) > 100:
                 raise ValueError("Each parameter set may contain at most 100 entries")
-        return v
+        return safe_publish_parameters(v)
 
 
 class ToggleBody(BaseModel):
@@ -178,30 +212,6 @@ def _get_or_404(schedule_id: str, org_id: str, db: Session) -> Schedule:
     return s
 
 
-# ── lazy executor singleton ───────────────────────────────────────────────────
-
-_executor: "executor_mod.JobExecutorService | None" = None
-
-
-def _get_executor():
-    global _executor
-    if _executor is None:
-        from services.job_executor import JobExecutorService
-        _executor = JobExecutorService()
-    return _executor
-
-
-async def _run_scheduled_job(schedule_id: str):
-    """Called by APScheduler — needs its own DB session."""
-    from hop_core.db import get_session_factory
-    SessionLocal = get_session_factory()
-    db = SessionLocal()
-    try:
-        await _get_executor().execute(schedule_id, db, trigger_type="scheduled")
-    finally:
-        db.close()
-
-
 # ── routes ─────────────────────────────────────────────────────────────────────
 
 @router.get("/")
@@ -239,7 +249,7 @@ async def _reject_excluded_maps(org_id: str, doc_ids: list[str], db: Session) ->
 
 @router.post("/", status_code=status.HTTP_201_CREATED)
 @limiter.limit("30/minute")
-async def create_schedule(request: Request, body: ScheduleCreate, ctx: OrgCtx, db: DB):
+async def create_schedule(request: Request, body: ScheduleCreate, ctx: EditorCtx, db: DB):
     org_id = str(ctx.organization_id)
     await _reject_excluded_maps(org_id, body.document_ids, db)
     s = Schedule(
@@ -263,7 +273,7 @@ async def create_schedule(request: Request, body: ScheduleCreate, ctx: OrgCtx, d
     db.refresh(s)
 
     if s.enabled:
-        sched.add_schedule(s.id, s.cron_expression, _run_scheduled_job)
+        sched.add_schedule(s.id, s.cron_expression, run_scheduled_job)
 
     logger.info("AUDIT schedule_created id=%s name=%r org=%s", s.id, s.name, org_id)
     return _fmt(s)
@@ -271,7 +281,7 @@ async def create_schedule(request: Request, body: ScheduleCreate, ctx: OrgCtx, d
 
 @router.put("/{schedule_id}")
 @limiter.limit("30/minute")
-async def update_schedule(request: Request, schedule_id: str, body: ScheduleUpdate, ctx: OrgCtx, db: DB):
+async def update_schedule(request: Request, schedule_id: str, body: ScheduleUpdate, ctx: EditorCtx, db: DB):
     org_id = str(ctx.organization_id)
     s = _get_or_404(schedule_id, org_id, db)
     if body.document_ids is not None:
@@ -294,6 +304,8 @@ async def update_schedule(request: Request, schedule_id: str, body: ScheduleUpda
     if body.document_releases is not None:
         s.document_releases = json.dumps(body.document_releases)
     if body.enabled is not None:
+        if body.enabled and not s.enabled:
+            s.consecutive_failures = 0   # a fresh start; otherwise one failure disables it again
         s.enabled = body.enabled
     if body.branch is not None:
         s.branch = body.branch
@@ -308,7 +320,7 @@ async def update_schedule(request: Request, schedule_id: str, body: ScheduleUpda
     db.refresh(s)
 
     if s.enabled:
-        sched.add_schedule(s.id, s.cron_expression, _run_scheduled_job)
+        sched.add_schedule(s.id, s.cron_expression, run_scheduled_job)
     else:
         sched.remove_schedule(s.id)
 
@@ -318,7 +330,7 @@ async def update_schedule(request: Request, schedule_id: str, body: ScheduleUpda
 
 @router.delete("/{schedule_id}", status_code=status.HTTP_204_NO_CONTENT)
 @limiter.limit("30/minute")
-def delete_schedule(request: Request, schedule_id: str, ctx: OrgCtx, db: DB):
+def delete_schedule(request: Request, schedule_id: str, ctx: EditorCtx, db: DB):
     org_id = str(ctx.organization_id)
     s = _get_or_404(schedule_id, org_id, db)
     sched.remove_schedule(s.id)
@@ -329,15 +341,17 @@ def delete_schedule(request: Request, schedule_id: str, ctx: OrgCtx, db: DB):
 
 @router.patch("/{schedule_id}/toggle")
 @limiter.limit("30/minute")
-def toggle_schedule(request: Request, schedule_id: str, body: ToggleBody, ctx: OrgCtx, db: DB):
+def toggle_schedule(request: Request, schedule_id: str, body: ToggleBody, ctx: EditorCtx, db: DB):
     org_id = str(ctx.organization_id)
     s = _get_or_404(schedule_id, org_id, db)
+    if body.enabled and not s.enabled:
+        s.consecutive_failures = 0   # a fresh start; otherwise one failure disables it again
     s.enabled = body.enabled
     db.commit()
     db.refresh(s)
 
     if s.enabled:
-        sched.add_schedule(s.id, s.cron_expression, _run_scheduled_job)
+        sched.add_schedule(s.id, s.cron_expression, run_scheduled_job)
     else:
         sched.remove_schedule(s.id)
 
@@ -345,17 +359,22 @@ def toggle_schedule(request: Request, schedule_id: str, body: ToggleBody, ctx: O
     return _fmt(s)
 
 
-@router.post("/{schedule_id}/trigger", status_code=status.HTTP_201_CREATED)
+@router.post("/{schedule_id}/trigger", status_code=status.HTTP_202_ACCEPTED)
 @limiter.limit("10/minute")
-async def trigger_schedule(request: Request, schedule_id: str, ctx: OrgCtx, db: DB):
+async def trigger_schedule(request: Request, schedule_id: str, ctx: EditorCtx, db: DB):
+    """Start a run now. It continues in the background; follow it under Job History.
+
+    The run used to execute inside this request, tying the connection up for as long as the
+    submission took and ending in a gateway timeout for anything but a small schedule.
+    """
     org_id = str(ctx.organization_id)
     _get_or_404(schedule_id, org_id, db)  # 404 guard
-    executor = _get_executor()
-    if executor.is_running(schedule_id):
+    executor = get_executor()
+    if executor.is_running(schedule_id) or executor.has_active_job(db, schedule_id):
         raise HTTPException(status_code=409, detail="A job for this schedule is already running")
     logger.info("AUDIT schedule_triggered id=%s org=%s", schedule_id, org_id)
-    result = await executor.execute(schedule_id, db, trigger_type="manual")
-    return result
+    start_run(schedule_id, "manual")
+    return {"status": "accepted", "schedule_id": schedule_id}
 
 
 # ── Delivery target sub-resource ──────────────────────────────────────────────
@@ -370,7 +389,7 @@ _MASK = "***"
 
 class SFTPTargetBody(BaseModel):
     type: Literal["sftp"]
-    host: str = Field(..., min_length=1, max_length=255)
+    host: str = Field(..., min_length=1, max_length=255, pattern=r"^[A-Za-z0-9.:\[\]-]+$")
     port: int = Field(22, ge=1, le=65535)
     username: str = Field(..., min_length=1, max_length=255)
     password: str = Field(..., min_length=1, max_length=1024)
@@ -388,9 +407,9 @@ class SFTPTargetBody(BaseModel):
 
 class S3TargetBody(BaseModel):
     type: Literal["s3"]
-    bucket: str = Field(..., min_length=1, max_length=255)
+    bucket: str = Field(..., min_length=3, max_length=63, pattern=r"^[a-z0-9][a-z0-9.-]*[a-z0-9]$")
     prefix: str = Field("", max_length=1024)
-    region: str = Field(..., min_length=1, max_length=64)
+    region: str = Field(..., min_length=2, max_length=32, pattern=r"^[a-z0-9-]+$")
     access_key_id: str = Field(..., min_length=1, max_length=255)
     secret_access_key: str = Field(..., min_length=1, max_length=1024)
     filename_template: str = Field("", max_length=255)
@@ -454,7 +473,7 @@ def upsert_delivery_target(
     request: Request,
     schedule_id: str,
     body: DeliveryTargetBody,
-    ctx: OrgCtx,
+    ctx: EditorCtx,
     db: DB,
 ):
     org_id = str(ctx.organization_id)
@@ -490,6 +509,14 @@ def upsert_delivery_target(
         if not new_config.get("secret_access_key") or new_config["secret_access_key"] == _MASK:
             raise HTTPException(status_code=422, detail="S3 secret access key is required")
 
+    # An SFTP host that resolves to a private or loopback address would let a schedule
+    # editor probe the network the app runs in.
+    if body.type == "sftp":
+        try:
+            assert_delivery_host(body.host)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=f"SFTP host not allowed: {exc}")
+
     # Validate that the SFTP host key can be parsed before storing it.
     if body.type == "sftp":
         from clients.sftp_delivery import _parse_host_key
@@ -524,7 +551,7 @@ def upsert_delivery_target(
 
 @router.delete("/{schedule_id}/delivery-target", status_code=status.HTTP_204_NO_CONTENT)
 @limiter.limit("20/minute")
-def delete_delivery_target(request: Request, schedule_id: str, ctx: OrgCtx, db: DB):
+def delete_delivery_target(request: Request, schedule_id: str, ctx: EditorCtx, db: DB):
     org_id = str(ctx.organization_id)
     _get_or_404(schedule_id, org_id, db)
     target = (

@@ -10,6 +10,7 @@ from typing import Any
 from settings import get_settings
 from services.heretto_connection import HerettoConnection
 from clients.heretto import _heretto_exc
+from clients.http import segment, shared_client
 
 logger = logging.getLogger(__name__)
 
@@ -41,23 +42,13 @@ class HerettoCcmsClient:
         self._rest_base_url = conn.ccms_base_url
         self._search_base_url = conn.search_base_url
 
-    def _rest_client(self) -> httpx.AsyncClient:
-        return httpx.AsyncClient(
-            base_url=self._rest_base_url,
-            auth=self._auth,
-            headers={"Accept": "application/xml"},
-            timeout=30.0,
-        )
+    def _rest_client(self):
+        return shared_client(self._rest_base_url, self._auth, {"Accept": "application/xml"})
 
-    def _search_client(self) -> httpx.AsyncClient:
-        return httpx.AsyncClient(
-            base_url=self._search_base_url,
-            auth=self._auth,
-            headers={
-                "Content-Type": "application/json; charset=utf-8",
-                "Accept": "application/json",
-            },
-            timeout=30.0,
+    def _search_client(self):
+        return shared_client(
+            self._search_base_url, self._auth,
+            {"Content-Type": "application/json; charset=utf-8", "Accept": "application/json"},
         )
 
     async def get_branches(self) -> list[dict]:
@@ -132,7 +123,7 @@ class HerettoCcmsClient:
     async def get_folder_contents(self, folder_id: str) -> dict:
         async with self._rest_client() as c:
             r = await c.get(
-                f"/all-files/{folder_id}", headers={"Accept": "application/xml"}
+                f"/all-files/{segment(folder_id)}", headers={"Accept": "application/xml"}
             )
             try:
                 r.raise_for_status()
@@ -152,7 +143,7 @@ class HerettoCcmsClient:
         """
         async with self._rest_client() as c:
             r = await c.get(
-                f"/all-files/{doc_id}/releases",
+                f"/all-files/{segment(doc_id)}/releases",
                 headers={"Accept": "application/json"},
             )
             try:
@@ -205,7 +196,7 @@ class HerettoCcmsClient:
     async def get_document_info(self, doc_id: str) -> dict:
         async with self._rest_client() as c:
             r = await c.get(
-                f"/all-files/{doc_id}", headers={"Accept": "application/xml"}
+                f"/all-files/{segment(doc_id)}", headers={"Accept": "application/xml"}
             )
             try:
                 r.raise_for_status()
@@ -217,7 +208,7 @@ class HerettoCcmsClient:
     async def get_document_locales(self, doc_id: str) -> list[dict]:
         """Return [{code, uuid}] for each lang_* <meta> on the document (via REST XML)."""
         async with self._rest_client() as c:
-            r = await c.get(f"/all-files/{doc_id}", headers={"Accept": "application/xml"})
+            r = await c.get(f"/all-files/{segment(doc_id)}", headers={"Accept": "application/xml"})
             try:
                 r.raise_for_status()
             except httpx.HTTPStatusError as exc:
@@ -239,10 +230,15 @@ class HerettoCcmsClient:
         if not doc_ids:
             return []
 
-        all_locales: list[list[dict]] = []
-        for doc_id in doc_ids:
-            locales = await self.get_document_locales(doc_id)
-            all_locales.append(locales)
+        # A few at a time: up to 200 documents used to mean 200 calls one after another,
+        # longer than the gateway waits for an answer.
+        gate = asyncio.Semaphore(5)
+
+        async def locales_of(doc_id: str) -> list[dict]:
+            async with gate:
+                return await self.get_document_locales(doc_id)
+
+        all_locales: list[list[dict]] = list(await asyncio.gather(*(locales_of(d) for d in doc_ids)))
 
         if not all_locales:
             return []
@@ -363,6 +359,11 @@ class HerettoCcmsClient:
                     *[_fetch_page(c, sem, offset) for offset in remaining],
                     return_exceptions=True,
                 )
+                # A page that failed must not leave a quietly incomplete map behind: the cache
+                # would then say "no status" for documents it simply never saw.
+                for page in pages:
+                    if isinstance(page, BaseException):
+                        raise page
                 for page in pages:
                     if isinstance(page, dict):
                         status_map.update(_extract(page))
@@ -377,7 +378,7 @@ class HerettoCcmsClient:
     async def get_document_status(self, doc_id: str) -> str:
         """Return the status metadata value for a document, or empty string."""
         async with self._rest_client() as c:
-            r = await c.get(f"/all-files/{doc_id}", headers={"Accept": "application/xml"})
+            r = await c.get(f"/all-files/{segment(doc_id)}", headers={"Accept": "application/xml"})
             try:
                 r.raise_for_status()
             except httpx.HTTPStatusError as exc:

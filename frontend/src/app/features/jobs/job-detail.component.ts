@@ -166,6 +166,24 @@ const REFRESH_MS = 10_000;
             </div>
           </div>
         }
+        <!-- warnings: the run went ahead, but something was not as expected -->
+        @if (warnings.length > 0) {
+          <div class="sn-card warn-card">
+            <div class="sn-card-header warn-header-bar">
+              <div class="warn-header-inner">
+                <mat-icon>info</mat-icon>
+                <span class="section-title" style="color: #e65100;">Warnings</span>
+              </div>
+            </div>
+            <div class="sn-card-body">
+              <ul class="error-list">
+                @for (w of warnings; track w) {
+                  <li>{{ w }}</li>
+                }
+              </ul>
+            </div>
+          </div>
+        }
         <!-- request details -->
         <div class="sn-card">
           <div class="sn-card-header">
@@ -444,6 +462,10 @@ export class JobDetailComponent implements OnInit {
 
   get publishResults(): PublishResult[] {
     return this.job?.response_payload?.results ?? [];
+  }
+
+  get warnings(): string[] {
+    return this.job?.response_payload?.warnings ?? [];
   }
 
   get partialErrors(): string[] {

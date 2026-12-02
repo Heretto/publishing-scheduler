@@ -22,6 +22,7 @@ from hop_core.core.security import decrypt_credentials
 from hop_core.db import get_db
 from hop_core.models.credential import Credential
 
+from services.net_policy import assert_heretto_host
 from settings import get_settings
 
 logger = logging.getLogger(__name__)
@@ -85,6 +86,14 @@ def _from_credential(credential: Credential) -> HerettoConnection:
         raise NoHerettoConnection(
             f"The Heretto connection '{credential.name}' is incomplete. Edit it under Credentials."
         )
+    # The connection's API token is sent to this host, so it must be a Heretto host, and one
+    # that does not resolve to an internal address.
+    try:
+        assert_heretto_host(host)
+    except ValueError as exc:
+        raise NoHerettoConnection(
+            f"The Heretto connection '{credential.name}' can't be used: {exc}"
+        ) from exc
     return HerettoConnection(
         id=str(credential.id), name=credential.name, host=host, username=username, token=token,
     )

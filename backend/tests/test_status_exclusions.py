@@ -24,20 +24,20 @@ class TestDocumentStatuses:
     async def test_uses_the_cache_and_looks_up_the_rest(self, heretto_conn):
         ccms = _ccms({"doc-2": "in_review"})
         cache = {"doc-1": "approved"}
-        with patch("services.status_cache.get", side_effect=lambda conn_id, d: cache.get(d)), \
+        with patch("services.status_cache.get", side_effect=lambda conn_id, d, max_age=None: cache.get(d)), \
              patch("services.status_cache.ensure_loading"), \
              patch("clients.heretto_ccms.HerettoCcmsClient", return_value=ccms):
             statuses = await status_exclusions.document_statuses(heretto_conn, ["doc-1", "doc-2"])
         assert statuses == {"doc-1": "approved", "doc-2": "in_review"}
         ccms.get_document_status.assert_awaited_once_with("doc-2")
 
-    async def test_unreadable_status_counts_as_none(self, heretto_conn):
+    async def test_unreadable_status_is_reported_as_none_not_as_no_status(self, heretto_conn):
         ccms = MagicMock()
         ccms.get_document_status = AsyncMock(side_effect=RuntimeError("boom"))
         with patch("services.status_cache.get", return_value=None), \
              patch("services.status_cache.ensure_loading"), \
              patch("clients.heretto_ccms.HerettoCcmsClient", return_value=ccms):
-            assert await status_exclusions.document_statuses(heretto_conn, ["doc-1"]) == {"doc-1": ""}
+            assert await status_exclusions.document_statuses(heretto_conn, ["doc-1"]) == {"doc-1": None}
 
     async def test_excluded_documents(self, heretto_conn):
         with patch("services.status_exclusions.excluded_values", return_value={"in_progress"}), \
@@ -45,6 +45,28 @@ class TestDocumentStatuses:
                    AsyncMock(return_value={"doc-1": "approved", "doc-2": "in_progress"})):
             excluded = await status_exclusions.excluded_documents(heretto_conn, "org", MagicMock(), ["doc-1", "doc-2"])
         assert excluded == {"doc-2": "in_progress"}
+
+    async def test_a_status_that_cannot_be_read_blocks_the_document(self, heretto_conn):
+        """The gate fails closed: unknown is not the same as allowed."""
+        with patch("services.status_exclusions.excluded_values", return_value={"in_progress"}), \
+             patch("services.status_exclusions.document_statuses",
+                   AsyncMock(return_value={"doc-1": "approved", "doc-2": None})):
+            excluded = await status_exclusions.excluded_documents(heretto_conn, "org", MagicMock(), ["doc-1", "doc-2"])
+        assert excluded == {"doc-2": status_exclusions.UNVERIFIED}
+
+    async def test_a_document_with_no_status_is_allowed(self, heretto_conn):
+        with patch("services.status_exclusions.excluded_values", return_value={"in_progress"}), \
+             patch("services.status_exclusions.document_statuses", AsyncMock(return_value={"doc-1": ""})):
+            assert await status_exclusions.excluded_documents(heretto_conn, "org", MagicMock(), ["doc-1"]) == {}
+
+    async def test_freshness_limit_is_passed_through_to_the_cache(self, heretto_conn):
+        seen = {}
+        def fake_get(conn_id, d, max_age=None):
+            seen["max_age"] = max_age
+            return "approved"
+        with patch("services.status_cache.get", side_effect=fake_get):
+            await status_exclusions.document_statuses(heretto_conn, ["doc-1"], max_cache_age=300)
+        assert seen["max_age"] == 300
 
     async def test_no_exclusions_skips_lookups(self, heretto_conn):
         lookup = AsyncMock()
@@ -72,7 +94,8 @@ class TestExecutorSkipsExcluded:
         schedule = _make_schedule(document_ids='["doc-1", "doc-2"]')
         db, job = _make_db(schedule)
         with patch("services.job_executor.HerettoCcmsClient", return_value=_ccms({})), \
-             patch("services.job_executor.excluded_documents", AsyncMock(return_value={"doc-2": "in_progress"})), \
+             patch("services.job_executor.excluded_values", return_value={"in_progress"}), \
+             patch("services.job_executor.excluded_documents_for", AsyncMock(return_value={"doc-2": "in_progress"})), \
              patch("services.job_executor.JobHistory") as MockJobHistory:
             MockJobHistory.return_value = job
             await svc.execute("sched-1", db)
@@ -88,11 +111,12 @@ class TestExecutorSkipsExcluded:
         ccms.get_ditamaps_in_folder = AsyncMock(return_value=[{"id": "map-a"}, {"id": "map-b"}])
         exclusions = AsyncMock(return_value={"map-b": "in_progress"})
         with patch("services.job_executor.HerettoCcmsClient", return_value=ccms), \
-             patch("services.job_executor.excluded_documents", exclusions), \
+             patch("services.job_executor.excluded_values", return_value={"in_progress"}), \
+             patch("services.job_executor.excluded_documents_for", exclusions), \
              patch("services.job_executor.JobHistory") as MockJobHistory:
             MockJobHistory.return_value = job
             await svc.execute("sched-1", db)
-        assert exclusions.await_args.args[3] == ["map-a", "map-b"]
+        assert exclusions.await_args.args[2] == ["map-a", "map-b"]
         assert client.trigger_publishing_job.call_args.kwargs["document_ids"] == ["map-a"]
 
     async def test_all_excluded_records_a_skipped_run(self, executor):
@@ -100,7 +124,8 @@ class TestExecutorSkipsExcluded:
         schedule = _make_schedule(document_ids='["doc-1"]')
         db, job = _make_db(schedule)
         with patch("services.job_executor.HerettoCcmsClient", return_value=_ccms({})), \
-             patch("services.job_executor.excluded_documents", AsyncMock(return_value={"doc-1": "in_progress"})), \
+             patch("services.job_executor.excluded_values", return_value={"in_progress"}), \
+             patch("services.job_executor.excluded_documents_for", AsyncMock(return_value={"doc-1": "in_progress"})), \
              patch("services.job_executor.JobHistory") as MockJobHistory:
             MockJobHistory.return_value = job
             await svc.execute("sched-1", db)

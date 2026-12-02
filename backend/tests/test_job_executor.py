@@ -379,7 +379,7 @@ class TestFolderResolution:
             MockJobHistory.return_value = job
             await svc.execute("sched-1", db)
 
-        called_ids = mock_client.trigger_publishing_job.call_args.kwargs["document_ids"]
+        called_ids = [i for c in mock_client.trigger_publishing_job.call_args_list for i in c.kwargs["document_ids"]]
         assert "map-from-folder" in called_ids
 
     async def test_folder_maps_merged_with_explicit_docs(self, executor):
@@ -402,7 +402,7 @@ class TestFolderResolution:
             MockJobHistory.return_value = job
             await svc.execute("sched-1", db)
 
-        called_ids = mock_client.trigger_publishing_job.call_args.kwargs["document_ids"]
+        called_ids = [i for c in mock_client.trigger_publishing_job.call_args_list for i in c.kwargs["document_ids"]]
         assert "explicit-doc" in called_ids
         assert "folder-map" in called_ids
 
@@ -426,7 +426,7 @@ class TestFolderResolution:
             MockJobHistory.return_value = job
             await svc.execute("sched-1", db)
 
-        called_ids = mock_client.trigger_publishing_job.call_args.kwargs["document_ids"]
+        called_ids = [i for c in mock_client.trigger_publishing_job.call_args_list for i in c.kwargs["document_ids"]]
         assert called_ids.count("shared-map") == 1
 
     async def test_empty_folder_ids_skips_ccms_call(self, executor):
@@ -465,7 +465,7 @@ class TestFolderResolution:
 
         # Job should still publish the explicit doc despite folder error
         mock_client.trigger_publishing_job.assert_awaited_once()
-        called_ids = mock_client.trigger_publishing_job.call_args.kwargs["document_ids"]
+        called_ids = [i for c in mock_client.trigger_publishing_job.call_args_list for i in c.kwargs["document_ids"]]
         assert called_ids == ["doc-1"]
 
 
@@ -486,7 +486,7 @@ class TestReleasePinning:
             MockJobHistory.return_value = job
             await svc.execute("sched-1", db)
 
-        called_ids = mock_client.trigger_publishing_job.call_args.kwargs["document_ids"]
+        called_ids = [i for c in mock_client.trigger_publishing_job.call_args_list for i in c.kwargs["document_ids"]]
         assert called_ids == ["snapshot-uuid-1"]
 
     async def test_unpinned_map_uses_original_id(self, executor):
@@ -502,7 +502,7 @@ class TestReleasePinning:
             MockJobHistory.return_value = job
             await svc.execute("sched-1", db)
 
-        called_ids = mock_client.trigger_publishing_job.call_args.kwargs["document_ids"]
+        called_ids = [i for c in mock_client.trigger_publishing_job.call_args_list for i in c.kwargs["document_ids"]]
         assert called_ids == ["snapshot-uuid-1", "map-2"]
 
     async def test_empty_document_releases_no_swap(self, executor):
@@ -518,7 +518,7 @@ class TestReleasePinning:
             MockJobHistory.return_value = job
             await svc.execute("sched-1", db)
 
-        called_ids = mock_client.trigger_publishing_job.call_args.kwargs["document_ids"]
+        called_ids = [i for c in mock_client.trigger_publishing_job.call_args_list for i in c.kwargs["document_ids"]]
         assert called_ids == ["map-1"]
 
     async def test_release_applied_to_locale_docs(self, executor):
@@ -543,7 +543,7 @@ class TestReleasePinning:
             await svc.execute("sched-1", db)
 
         # Locale resolved map-1 → fr-map-uuid, then release swapped → snapshot-fr-uuid
-        called_ids = mock_client.trigger_publishing_job.call_args.kwargs["document_ids"]
+        called_ids = [i for c in mock_client.trigger_publishing_job.call_args_list for i in c.kwargs["document_ids"]]
         assert called_ids == ["snapshot-fr-uuid"]
 
     async def test_release_included_in_request_payload(self, executor):
@@ -587,7 +587,7 @@ class TestRequiredStatus:
             MockJobHistory.return_value = job
             await svc.execute("sched-1", db)
 
-        called_ids = mock_client.trigger_publishing_job.call_args.kwargs["document_ids"]
+        called_ids = [i for c in mock_client.trigger_publishing_job.call_args_list for i in c.kwargs["document_ids"]]
         assert called_ids == ["doc-1"]
 
     async def test_cached_status_skips_live_lookup(self, executor):
@@ -623,7 +623,8 @@ class TestRequiredStatus:
         assert not svc.is_running("sched-1")
 
     async def test_running_set_cleared_when_status_lookup_fails(self, executor):
-        """A failed lookup used to leave the schedule stuck as 'already running'."""
+        """A failed lookup used to leave the schedule stuck as 'already running'; it now
+        fails closed (the map is not published) and the run is recorded as skipped."""
         svc, mock_client = executor
         schedule = _make_schedule(required_status="Approved")
         db, job = _make_db(schedule)
@@ -631,11 +632,16 @@ class TestRequiredStatus:
         ccms.get_document_status = AsyncMock(side_effect=httpx.ConnectError("CCMS unreachable"))
 
         with patch("services.job_executor.HerettoCcmsClient", return_value=ccms), \
-             patch("services.status_cache.get", return_value=None):
-            with pytest.raises(httpx.ConnectError):
-                await svc.execute("sched-1", db)
+             patch("services.status_cache.get", return_value=None), \
+             patch("services.job_executor.JobHistory") as MockJobHistory:
+            MockJobHistory.return_value = job
+            result = await svc.execute("sched-1", db)
 
+        # An unreadable status never satisfies the gate, so nothing is published; the run is
+        # recorded as skipped (not lost) and the schedule is free to run again.
         assert not svc.is_running("sched-1")
+        assert MockJobHistory.call_args.kwargs["status"] == "skipped"
+        mock_client.trigger_publishing_job.assert_not_awaited()
 
 
 @pytest.mark.asyncio

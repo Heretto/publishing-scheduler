@@ -1,5 +1,6 @@
-import { Component, ChangeDetectionStrategy } from '@angular/core';
+import { Component, ChangeDetectionStrategy, inject } from '@angular/core';
 import { HopMainLayoutComponent, NavItem } from '@heretto/hop-ui';
+import { PermissionsService } from '../core/services/permissions.service';
 
 @Component({
   selector: 'app-shell',
@@ -13,6 +14,13 @@ import { HopMainLayoutComponent, NavItem } from '@heretto/hop-ui';
   `,
 })
 export class ShellComponent {
+  // Created after each sign-in, so a different user in the same tab gets their own permissions.
+  private permissions = inject(PermissionsService);
+
+  constructor() {
+    this.permissions.refresh().subscribe();
+  }
+
   navItems: NavItem[] = [
     { label: 'Dashboard', route: '/dashboard', icon: 'dashboard' },
     { label: 'Schedules', route: '/schedules', icon: 'event_repeat' },

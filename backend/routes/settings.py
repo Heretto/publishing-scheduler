@@ -3,25 +3,30 @@
 import logging
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Path
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 logger = logging.getLogger(__name__)
 
-from hop_core.api.dependencies import CurrentUserContext, get_current_active_user_with_org
 from hop_core.db import get_db
 
+from access import EditorCtx, OrgCtx, can_edit
 from models import StatusValueExclusion
 
 router = APIRouter(prefix="/settings", tags=["settings"])
 
-OrgCtx = Annotated[CurrentUserContext, Depends(get_current_active_user_with_org)]
 DB = Annotated[Session, Depends(get_db)]
 
 
 class ExclusionBody(BaseModel):
-    value: str
+    value: str = Field(..., min_length=1, max_length=255)
+
+
+@router.get("/permissions")
+def permissions(ctx: OrgCtx):
+    """What the signed-in user may do, so the UI can leave out controls that would be refused."""
+    return {"can_edit": can_edit(ctx)}
 
 
 @router.get("/status-exclusions")
@@ -34,7 +39,7 @@ def list_exclusions(ctx: OrgCtx, db: DB):
 
 
 @router.post("/status-exclusions", status_code=201)
-def add_exclusion(body: ExclusionBody, ctx: OrgCtx, db: DB):
+def add_exclusion(body: ExclusionBody, ctx: EditorCtx, db: DB):
     org_id = str(ctx.organization_id)
     existing = db.query(StatusValueExclusion).filter(
         StatusValueExclusion.org_id == org_id,
@@ -50,7 +55,7 @@ def add_exclusion(body: ExclusionBody, ctx: OrgCtx, db: DB):
 
 
 @router.delete("/status-exclusions/{value}", status_code=204)
-def remove_exclusion(value: str, ctx: OrgCtx, db: DB):
+def remove_exclusion(ctx: EditorCtx, db: DB, value: str = Path(max_length=255)):
     org_id = str(ctx.organization_id)
     row = db.query(StatusValueExclusion).filter(
         StatusValueExclusion.org_id == org_id,

@@ -1,8 +1,25 @@
 services:
   backend:
     build: ./backend
+    restart: unless-stopped
+    # Only the frontend container (nginx) needs to reach the API, and nginx is what sets the
+    # forwarded client address that rate limiting relies on. Published to this machine only,
+    # for debugging; anyone on the network reaching port 3000 directly would bypass nginx.
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
+    # Limits, so one runaway run cannot take the host down. Raise them for very large bundles
+    # (a bundle is held on disk twice while it is repacked, and a large PDF run uses memory).
+    mem_limit: ${BACKEND_MEM_LIMIT:-2g}
+    cpus: ${BACKEND_CPUS:-2}
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
     # Everything in .env is passed through, so optional settings (SSO, Heretto
     # tuning, SMTP) work without being listed here. Optional so a fresh clone
     # with no .env still parses.
@@ -24,8 +41,17 @@ services:
 
   frontend:
     build: ./frontend
+    restart: unless-stopped
     ports:
       - "4200:80"
+    mem_limit: ${FRONTEND_MEM_LIMIT:-256m}
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
     # nginx resolves the "backend" upstream when it parses its config at
     # startup, so it needs the backend container already up.
     depends_on:

@@ -146,7 +146,9 @@ class TestSFTPDeliveryClientUpload:
             banner_timeout=30,
             auth_timeout=30,
         )
-        mock_sftp.put.assert_called_once_with("/tmp/bundle.zip", "/uploads/bundle.zip")
+        # Uploaded under a temporary name, then renamed into place.
+        assert mock_sftp.put.call_args.args == ("/tmp/bundle.zip", "/uploads/bundle.zip.part")
+        mock_sftp.posix_rename.assert_called_once_with("/uploads/bundle.zip.part", "/uploads/bundle.zip")
 
     def test_reject_policy_used_not_auto_add(self):
         client = _make_client()
@@ -254,7 +256,8 @@ class TestSFTPDeliveryClientUpload:
         with patch("clients.sftp_delivery.paramiko.SSHClient", return_value=mock_ssh):
             client._upload("my.zip", "/tmp/my.zip")
 
-        mock_sftp.put.assert_called_once_with("/tmp/my.zip", "/out/dir/my.zip")
+        assert mock_sftp.put.call_args.args == ("/tmp/my.zip", "/out/dir/my.zip.part")
+        mock_sftp.posix_rename.assert_called_once_with("/out/dir/my.zip.part", "/out/dir/my.zip")
 
     def test_no_remote_path_uses_root(self):
         from clients.sftp_delivery import SFTPDeliveryClient
@@ -269,7 +272,48 @@ class TestSFTPDeliveryClientUpload:
         with patch("clients.sftp_delivery.paramiko.SSHClient", return_value=mock_ssh):
             client._upload("my.zip", "/tmp/my.zip")
 
-        mock_sftp.put.assert_called_once_with("/tmp/my.zip", "/my.zip")
+        assert mock_sftp.put.call_args.args == ("/tmp/my.zip", "/my.zip.part")
+        mock_sftp.posix_rename.assert_called_once_with("/my.zip.part", "/my.zip")
+
+    def test_without_the_posix_rename_extension_it_removes_and_renames(self):
+        client = _make_client()
+        mock_ssh, mock_sftp = MagicMock(), MagicMock()
+        mock_sftp.posix_rename.side_effect = OSError("unsupported")
+        mock_ssh.open_sftp.return_value = mock_sftp
+        with patch("clients.sftp_delivery.paramiko.SSHClient", return_value=mock_ssh):
+            client._upload("bundle.zip", "/tmp/bundle.zip")
+        mock_sftp.remove.assert_called_once_with("/uploads/bundle.zip")   # clear the old file first
+        mock_sftp.rename.assert_called_once_with("/uploads/bundle.zip.part", "/uploads/bundle.zip")
+
+    def test_a_failed_upload_removes_the_partial_file_and_never_uses_the_final_name(self):
+        client = _make_client()
+        mock_ssh, mock_sftp = MagicMock(), MagicMock()
+        mock_sftp.put.side_effect = OSError("connection reset")
+        mock_ssh.open_sftp.return_value = mock_sftp
+        with patch("clients.sftp_delivery.paramiko.SSHClient", return_value=mock_ssh):
+            with pytest.raises(OSError):
+                client._upload("bundle.zip", "/tmp/bundle.zip")
+        mock_sftp.remove.assert_called_once_with("/uploads/bundle.zip.part")
+        mock_sftp.posix_rename.assert_not_called()
+        assert all(c.args[1].endswith(".part") for c in mock_sftp.put.call_args_list)
+
+    def test_a_cancelled_upload_stops_at_its_next_progress_callback(self):
+        import threading
+        client = _make_client()
+        mock_ssh, mock_sftp = MagicMock(), MagicMock()
+        cancel = threading.Event()
+
+        def fake_put(local, remote, callback=None, **kw):
+            callback(10, 100)                 # fine
+            cancel.set()                      # the delivery timed out
+            callback(20, 100)                 # must raise now
+
+        mock_sftp.put.side_effect = fake_put
+        mock_ssh.open_sftp.return_value = mock_sftp
+        with patch("clients.sftp_delivery.paramiko.SSHClient", return_value=mock_ssh):
+            with pytest.raises(TimeoutError, match="cancelled"):
+                client._upload("bundle.zip", "/tmp/bundle.zip", cancel)
+        mock_sftp.remove.assert_called_once_with("/uploads/bundle.zip.part")
 
 
 # ── SFTPDeliveryClient.deliver ─────────────────────────────────────────────────
@@ -280,4 +324,21 @@ class TestSFTPDeliveryClientDeliver:
         client = _make_client()
         with patch.object(client, "_upload") as mock_upload:
             await client.deliver("bundle.zip", "/tmp/bundle.zip")
-        mock_upload.assert_called_once_with("bundle.zip", "/tmp/bundle.zip")
+        args = mock_upload.call_args.args
+        assert args[:2] == ("bundle.zip", "/tmp/bundle.zip")
+        assert hasattr(args[2], "is_set")          # the cancel flag
+
+    async def test_a_timed_out_delivery_cancels_the_upload_thread(self, mock_settings):
+        import threading, time
+        mock_settings.delivery_upload_timeout_seconds = 0.05
+        client = _make_client()
+        seen = {}
+
+        def slow_upload(filename, path, cancel):
+            seen["cancel"] = cancel
+            time.sleep(0.3)
+
+        with patch.object(client, "_upload", side_effect=slow_upload):
+            with pytest.raises(Exception):      # asyncio.TimeoutError
+                await client.deliver("bundle.zip", "/tmp/bundle.zip")
+        assert seen["cancel"].is_set()

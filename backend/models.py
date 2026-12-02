@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from sqlalchemy import (
-    Boolean, Column, DateTime, ForeignKey, Integer, LargeBinary, String, Text,
+    Boolean, Column, DateTime, ForeignKey, Index, Integer, LargeBinary, String, Text,
     UniqueConstraint, func,
 )
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
@@ -107,6 +107,15 @@ class JobHistory(Base):
         "PendingDelivery", back_populates="job_history", cascade="all, delete-orphan"
     )
 
+    # The status poller asks for every "running" job every few seconds, and the job list, the
+    # dashboard and pruning all filter or sort on started_at: without these each is a scan of
+    # the whole table, which grows with every run.
+    __table_args__ = (
+        Index("ix_job_history_status", "status"),
+        Index("ix_job_history_started_at", "started_at"),
+        Index("ix_job_history_schedule_started", "schedule_id", "started_at"),
+    )
+
 
 # ── StatusValueExclusion ──────────────────────────────────────────────────────
 class StatusValueExclusion(Base):
@@ -180,3 +189,6 @@ class PendingDelivery(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     job_history = relationship("JobHistory", back_populates="pending_deliveries")
+
+    # The delivery poller asks for the pending and delivering rows on every tick.
+    __table_args__ = (Index("ix_pending_deliveries_status", "status"),)

@@ -23,11 +23,13 @@ import httpx
 from sqlalchemy.orm import Session
 
 from clients.heretto_ccms import HerettoCcmsClient
+from clients.http import segment
 from hop_core.core.security import decrypt_credentials
 from models import DeliveryTarget, JobHistory, PendingDelivery, Schedule
 from services.bundle_filename import render_bundle_filename, strip_extension, timestamp_values
 from services.bundle_repack import repack_bundle
 from services.heretto_connection import HerettoConnection, NoHerettoConnection, get_heretto_connection
+from services.net_policy import assert_delivery_host
 from settings import get_settings
 
 logger = logging.getLogger(__name__)
@@ -51,8 +53,9 @@ async def _download_bundle(
     Returns False if the job is not yet complete (4xx response).
     Raises on network errors or unexpected 5xx responses.
     """
-    url = f"{conn.api_base_url}/files/{file_id}/publishes/{publish_id}/assets-all"
+    url = f"{conn.api_base_url}/files/{segment(file_id)}/publishes/{segment(publish_id)}/assets-all"
     timeout = httpx.Timeout(connect=10.0, read=300.0, write=60.0, pool=5.0)
+    limit = get_settings().delivery_max_bundle_bytes
 
     async with httpx.AsyncClient(
         auth=conn.auth,
@@ -60,10 +63,25 @@ async def _download_bundle(
     ) as client:
         async with client.stream("GET", url) as response:
             if response.status_code == 200:
+                declared = int(response.headers.get("content-length") or 0)
+                if declared > limit:
+                    raise ValueError(f"The bundle is {declared} bytes, over the limit of {limit} bytes")
+                received = 0
                 with open(dest_path, "wb") as fh:
-                    async for chunk in response.aiter_bytes(chunk_size=65536):
-                        fh.write(chunk)
+                    async for chunk in response.aiter_bytes(chunk_size=1024 * 1024):
+                        received += len(chunk)
+                        if received > limit:
+                            raise ValueError(f"The bundle is larger than the limit of {limit} bytes")
+                        # Off the event loop: a slow disk would otherwise stall every request.
+                        await asyncio.to_thread(fh.write, chunk)
                 return True
+            if response.status_code in (401, 403):
+                # Not "not ready yet": Heretto is refusing the connection's credentials, and
+                # waiting an hour for that to change only hides it.
+                raise PermissionError(
+                    f"Heretto refused the connection's credentials (HTTP {response.status_code}) "
+                    "while downloading the bundle"
+                )
             if 400 <= response.status_code < 500:
                 logger.debug(
                     "Bundle not ready for publish %s (HTTP %d)",
@@ -80,6 +98,8 @@ def _make_delivery_client(target: DeliveryTarget):
     config = decrypt_credentials(target.config_encrypted)
     if target.type == "sftp":
         from clients.sftp_delivery import SFTPDeliveryClient
+        # Checked again at delivery time: the name may resolve somewhere else than when saved.
+        assert_delivery_host(config["host"])
         return SFTPDeliveryClient(config)
     if target.type == "s3":
         from clients.s3_delivery import S3DeliveryClient
@@ -130,7 +150,13 @@ def _wants_named_folder(target: DeliveryTarget) -> bool:
 
 async def _process_row(row: PendingDelivery, db: Session, max_attempts: int) -> None:
     """Handle one PendingDelivery row in a single poller tick."""
-    job: JobHistory = row.job_history
+    job: JobHistory | None = row.job_history
+    if job is None:
+        # The job was removed (history pruning) while this delivery was still waiting.
+        row.status = "failed"
+        row.error = "The job this delivery belongs to no longer exists"
+        db.commit()
+        return
     schedule: Schedule = job.schedule
     target: DeliveryTarget | None = schedule.delivery_target
 
@@ -197,7 +223,11 @@ async def _process_row(row: PendingDelivery, db: Session, max_attempts: int) -> 
         if _wants_named_folder(target):
             repacked_path = tmp_path + ".repacked"
             repacked_paths.append(repacked_path)
-            await asyncio.to_thread(repack_bundle, tmp_path, repacked_path, re.sub(r"\.zip$", "", filename))
+            s = get_settings()
+            await asyncio.to_thread(
+                repack_bundle, tmp_path, repacked_path, re.sub(r"\.zip$", "", filename),
+                s.repack_max_uncompressed_bytes, s.repack_max_files,
+            )
             upload_path = repacked_path
         await client.deliver(filename, upload_path)
 
