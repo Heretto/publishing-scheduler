@@ -298,7 +298,9 @@ class TestLocaleWarnings:
         assert len(warnings) == 1
         assert "Title m2" in warnings[0] and "no fr-FR translation" in warnings[0]
         submitted = [c.kwargs["document_ids"][0] for c in client.trigger_publishing_job.await_args_list]
-        assert submitted == ["m1-fr", "m2"]                       # behaviour unchanged: source fallback
+        assert submitted == ["m1", "m2"]                          # source maps, published with the locale parameter
+        locales = [c.kwargs["parameters"] for c in client.trigger_publishing_job.await_args_list]
+        assert locales == [[{"name": "locale", "value": "fr-FR"}]] * 2
 
     async def test_unreadable_translations_fall_back_with_a_warning(self, run):
         ccms = self._ccms({"m1": RuntimeError("boom")})

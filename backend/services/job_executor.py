@@ -179,10 +179,12 @@ class JobExecutorService:
             for doc_id in source_doc_ids:
                 locs, err = found[doc_id]
                 lmap = {lc["code"]: lc["uuid"] for lc in locs}
-                if locale in lmap:
-                    resolved.append(lmap[locale])
-                else:
-                    resolved.append(doc_id)
+                # Heretto publishes a locale from the source map with a `locale` parameter
+                # (what its own UI sends). The translated map's UUID from `lang_*` is not a
+                # publishable resource: /files/{uuid}/publishes answers "Cannot locate
+                # resource version". So the source id is used either way.
+                resolved.append(doc_id)
+                if locale not in lmap:
                     why = "its translations could not be read" if err else f"it has no {locale} translation"
                     warnings.append(
                         f"{names.get(doc_id, doc_id)}: {why}; the source map is published as {locale}"
@@ -407,6 +409,10 @@ class JobExecutorService:
             for scenario_id, locale, params in combos:
                 doc_ids = locale_doc_map.get(locale, source_doc_ids)
                 ditaval_ids = ditaval_ids_from_params(params)
+                publish_params = params
+                if locale:
+                    publish_params = [p for p in params if p.get("name") != "locale"]
+                    publish_params.append({"name": "locale", "value": locale})
                 # One map at a time, each retried on its own. Retrying a whole list after a
                 # failure part-way through re-submitted the maps that had already gone through.
                 for doc_id in doc_ids:
@@ -419,7 +425,7 @@ class JobExecutorService:
                     )
                     try:
                         results = await _retry(
-                            _make_publish_fn(client, scenario_id, deployment_id, [doc_id], params),
+                            _make_publish_fn(client, scenario_id, deployment_id, [doc_id], publish_params),
                             max_attempts=s.retry_max_attempts,
                             initial_delay_ms=s.retry_initial_delay_ms,
                             max_delay_ms=s.retry_max_delay_ms,
