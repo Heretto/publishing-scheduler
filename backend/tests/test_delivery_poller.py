@@ -74,6 +74,21 @@ class TestSafeFilename:
         result = _safe_filename("doc")
         assert result.endswith(".zip")
 
+    def test_a_locale_is_part_of_the_name(self):
+        """Locales are published from one source map, so the locale keeps their bundles apart."""
+        from services.delivery_poller import _safe_filename
+        assert _safe_filename("Guide", "fr-FR").startswith("Guide_fr-FR_")
+        assert _safe_filename("Guide", "de-DE").startswith("Guide_de-DE_")
+
+    def test_the_source_locale_keeps_the_original_name(self):
+        from services.delivery_poller import _safe_filename
+        assert _safe_filename("Guide", "source").startswith("Guide_2")
+        assert _safe_filename("Guide", "").startswith("Guide_2")
+
+    def test_an_unsafe_locale_is_sanitised(self):
+        from services.delivery_poller import _safe_filename
+        assert "/" not in _safe_filename("Guide", "../fr")
+
     def test_timestamp_present_in_result(self):
         from services.delivery_poller import _safe_filename
         import re

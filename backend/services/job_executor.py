@@ -151,11 +151,12 @@ class JobExecutorService:
         locales_list: list[str],
         names: dict[str, str],
     ) -> tuple[dict[str, list[str]], list[str]]:
-        """Build {locale: [doc_ids]} mapping via CCMS locale resolution, plus any warnings.
+        """Build {locale: [doc_ids]} plus any warnings.
 
-        The "" key always present for source-language documents. A map with no translation
-        in a locale falls back to its source map, which is published under that locale; that
-        is reported as a warning so it is never silent.
+        The "" key is always present. Every locale maps to the source map ids: a locale is
+        published from the source map with a ``locale`` parameter, not from the translated
+        map's own UUID. The CCMS lookup only finds maps with no translation in a locale;
+        those are reported as a warning so it is never silent.
         """
         locale_doc_map: dict[str, list[str]] = {"": source_doc_ids}
         warnings: list[str] = []
@@ -185,10 +186,16 @@ class JobExecutorService:
                 # resource version". So the source id is used either way.
                 resolved.append(doc_id)
                 if locale not in lmap:
-                    why = "its translations could not be read" if err else f"it has no {locale} translation"
-                    warnings.append(
-                        f"{names.get(doc_id, doc_id)}: {why}; the source map is published as {locale}"
-                    )
+                    if err:
+                        warnings.append(
+                            f"{names.get(doc_id, doc_id)}: its translations could not be read, "
+                            f"so {locale} could not be checked; published with locale {locale} anyway"
+                        )
+                    else:
+                        warnings.append(
+                            f"{names.get(doc_id, doc_id)}: it has no {locale} translation; "
+                            f"the source map is published as {locale}"
+                        )
             locale_doc_map[locale] = resolved
         return locale_doc_map, warnings
 
