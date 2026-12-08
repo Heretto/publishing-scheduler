@@ -37,9 +37,15 @@ logger = logging.getLogger(__name__)
 _UNSAFE_FILENAME_RE = re.compile(r"[^\w\-]")
 
 
-def _safe_filename(document_name: str) -> str:
-    """Return a filesystem-safe ZIP filename for the given document name."""
+def _safe_filename(document_name: str, locale: str = "") -> str:
+    """Return a filesystem-safe ZIP filename for the given document name.
+
+    A non-source *locale* is part of the name: every locale of a map is published from the
+    same source map, so without it their bundles would be delivered under one name.
+    """
     stem = _UNSAFE_FILENAME_RE.sub("_", document_name).strip("_") or "bundle"
+    if locale and locale != "source":
+        stem = f"{stem}_{_UNSAFE_FILENAME_RE.sub('_', locale).strip('_')}"
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     return f"{stem}_{ts}.zip"
 
@@ -107,6 +113,13 @@ def _make_delivery_client(target: DeliveryTarget):
     raise ValueError(f"Unknown delivery target type: {target.type!r}")
 
 
+def _publish_entry(job: JobHistory, row: PendingDelivery) -> dict:
+    """The job's record of the publish this row delivers, or {} if it has none."""
+    return next(
+        (e for e in json.loads(job.publish_jobs or "[]") if e.get("publishId") == row.publish_id), {}
+    )
+
+
 async def _delivery_filename(
     row: PendingDelivery, job: JobHistory, schedule: Schedule, target: DeliveryTarget, conn: HerettoConnection,
 ) -> str:
@@ -118,11 +131,16 @@ async def _delivery_filename(
     """
     template = (decrypt_credentials(target.config_encrypted).get("filename_template") or "").strip()
     if not template:
-        return _safe_filename(row.document_name or row.publish_id)
+        # The default name never depended on the job's publish list, so a list that cannot
+        # be read must not stop a delivery: it just goes without the locale.
+        try:
+            entry = _publish_entry(job, row)
+        except (TypeError, ValueError):
+            entry = {}
+        return _safe_filename(row.document_name or row.publish_id, entry.get("locale") or "")
 
-    entry = next(
-        (e for e in json.loads(job.publish_jobs or "[]") if e.get("publishId") == row.publish_id), {}
-    )
+    entry = _publish_entry(job, row)
+
     scenario_id = str(entry.get("scenarioId") or "")
     scenario_names = json.loads(job.request_payload or "{}").get("scenarioNames", {})
     values = {

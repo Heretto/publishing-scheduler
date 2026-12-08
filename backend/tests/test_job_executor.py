@@ -154,8 +154,12 @@ class TestExecute:
         assert "500009" in called_scenarios
         assert "500010" in called_scenarios
 
-    async def test_locale_resolves_document_uuid(self, executor):
-        """When a locale is specified, the executor must substitute locale doc UUIDs."""
+    async def test_locale_publishes_source_map_with_locale_parameter(self, executor):
+        """A locale is published from the source map with a `locale` parameter, as Heretto's UI does.
+
+        The translated map's UUID (lang_*) is not publishable: /files/{uuid}/publishes
+        answers "Cannot locate resource version by Resource UUID".
+        """
         svc, mock_client = executor
         schedule = _make_schedule(
             scenario_id='["500009"]',
@@ -175,12 +179,11 @@ class TestExecute:
             MockJobHistory.return_value = job
             await svc.execute("sched-1", db)
 
-        # Called for the locale doc, not the original doc-1
         mock_client.trigger_publishing_job.assert_awaited_once_with(
             scenario_id="500009",
             deployment_id="dep-1",
-            document_ids=["doc-fr-uuid"],
-            parameters=[],
+            document_ids=["doc-1"],
+            parameters=[{"name": "locale", "value": "fr-fr"}],
         )
 
     async def test_unknown_locale_falls_back_to_source_doc(self, executor):
@@ -207,8 +210,8 @@ class TestExecute:
         mock_client.trigger_publishing_job.assert_awaited_once_with(
             scenario_id="500009",
             deployment_id="dep-1",
-            document_ids=["doc-1"],  # fallback to source
-            parameters=[],
+            document_ids=["doc-1"],  # source map, published as the locale
+            parameters=[{"name": "locale", "value": "ja-jp"}],
         )
 
     async def test_scenario_x_locale_cartesian_product(self, executor):
@@ -522,12 +525,12 @@ class TestReleasePinning:
         assert called_ids == ["map-1"]
 
     async def test_release_applied_to_locale_docs(self, executor):
-        """Release substitution is applied after locale resolution."""
+        """A pinned release of the source map is still used when publishing a locale."""
         svc, mock_client = executor
         schedule = _make_schedule(
             document_ids='["map-1"]',
             locale='["fr-fr"]',
-            document_releases='{"fr-map-uuid": "snapshot-fr-uuid"}',
+            document_releases='{"map-1": "snapshot-map-1"}',
         )
         db, job = _make_db(schedule)
 
@@ -542,9 +545,8 @@ class TestReleasePinning:
             MockJobHistory.return_value = job
             await svc.execute("sched-1", db)
 
-        # Locale resolved map-1 → fr-map-uuid, then release swapped → snapshot-fr-uuid
         called_ids = [i for c in mock_client.trigger_publishing_job.call_args_list for i in c.kwargs["document_ids"]]
-        assert called_ids == ["snapshot-fr-uuid"]
+        assert called_ids == ["snapshot-map-1"]
 
     async def test_release_included_in_request_payload(self, executor):
         """document_releases map is captured in the job's request_payload."""

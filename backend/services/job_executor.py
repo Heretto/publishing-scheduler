@@ -151,11 +151,12 @@ class JobExecutorService:
         locales_list: list[str],
         names: dict[str, str],
     ) -> tuple[dict[str, list[str]], list[str]]:
-        """Build {locale: [doc_ids]} mapping via CCMS locale resolution, plus any warnings.
+        """Build {locale: [doc_ids]} plus any warnings.
 
-        The "" key always present for source-language documents. A map with no translation
-        in a locale falls back to its source map, which is published under that locale; that
-        is reported as a warning so it is never silent.
+        The "" key is always present. Every locale maps to the source map ids: a locale is
+        published from the source map with a ``locale`` parameter, not from the translated
+        map's own UUID. The CCMS lookup only finds maps with no translation in a locale;
+        those are reported as a warning so it is never silent.
         """
         locale_doc_map: dict[str, list[str]] = {"": source_doc_ids}
         warnings: list[str] = []
@@ -179,14 +180,22 @@ class JobExecutorService:
             for doc_id in source_doc_ids:
                 locs, err = found[doc_id]
                 lmap = {lc["code"]: lc["uuid"] for lc in locs}
-                if locale in lmap:
-                    resolved.append(lmap[locale])
-                else:
-                    resolved.append(doc_id)
-                    why = "its translations could not be read" if err else f"it has no {locale} translation"
-                    warnings.append(
-                        f"{names.get(doc_id, doc_id)}: {why}; the source map is published as {locale}"
-                    )
+                # Heretto publishes a locale from the source map with a `locale` parameter
+                # (what its own UI sends). The translated map's UUID from `lang_*` is not a
+                # publishable resource: /files/{uuid}/publishes answers "Cannot locate
+                # resource version". So the source id is used either way.
+                resolved.append(doc_id)
+                if locale not in lmap:
+                    if err:
+                        warnings.append(
+                            f"{names.get(doc_id, doc_id)}: its translations could not be read, "
+                            f"so {locale} could not be checked; published with locale {locale} anyway"
+                        )
+                    else:
+                        warnings.append(
+                            f"{names.get(doc_id, doc_id)}: it has no {locale} translation; "
+                            f"the source map is published as {locale}"
+                        )
             locale_doc_map[locale] = resolved
         return locale_doc_map, warnings
 
@@ -407,6 +416,10 @@ class JobExecutorService:
             for scenario_id, locale, params in combos:
                 doc_ids = locale_doc_map.get(locale, source_doc_ids)
                 ditaval_ids = ditaval_ids_from_params(params)
+                publish_params = params
+                if locale:
+                    publish_params = [p for p in params if p.get("name") != "locale"]
+                    publish_params.append({"name": "locale", "value": locale})
                 # One map at a time, each retried on its own. Retrying a whole list after a
                 # failure part-way through re-submitted the maps that had already gone through.
                 for doc_id in doc_ids:
@@ -419,7 +432,7 @@ class JobExecutorService:
                     )
                     try:
                         results = await _retry(
-                            _make_publish_fn(client, scenario_id, deployment_id, [doc_id], params),
+                            _make_publish_fn(client, scenario_id, deployment_id, [doc_id], publish_params),
                             max_attempts=s.retry_max_attempts,
                             initial_delay_ms=s.retry_initial_delay_ms,
                             max_delay_ms=s.retry_max_delay_ms,
